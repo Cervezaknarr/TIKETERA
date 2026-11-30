@@ -283,7 +283,7 @@ test("2. suelta, pack, suelta + pack del mismo lote y carrito de dos lotes", asy
     for (const line of purchase.items) {
       assert.deepEqual(
         Object.keys(line).filter((k) => k !== "id").sort(),
-        ["discountPercent", "lotId", "lotName", "packSize", "quantity", "unitPrice"]
+        ["discountPercent", "kind", "lotId", "lotName", "packSize", "quantity", "unitPrice"]
       );
       assert.ok([general.id, vip.id].includes(line.lotId));
     }

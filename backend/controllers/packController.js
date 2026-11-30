@@ -1,4 +1,7 @@
 const Lot = require("../models/Lot");
+const { isParking } = require("../utils/parking");
+
+const NO_PARKING_PACKS = "Los paquetes son solo para entradas, no para estacionamiento";
 const Pack = require("../models/Pack");
 const { parsePackInput } = require("../utils/packs");
 const { findManagedEvent } = require("./lotController");
@@ -37,6 +40,7 @@ const addPack = async (req, res) => {
 
     const lot = await Lot.findOne({ where: { id: data.lotId, eventId: event.id } });
     if (!lot) return res.status(400).json({ success: false, message: "El lote no pertenece a este evento" });
+    if (isParking(lot)) return res.status(400).json({ success: false, message: NO_PARKING_PACKS });
     if (await duplicated(event.id, lot.id, data.quantity)) {
       return res.status(400).json({
         success: false,
@@ -74,8 +78,10 @@ const updatePack = async (req, res) => {
     const { error, data } = parsePackInput(req.body, { partial: true });
     if (error) return res.status(400).json({ success: false, message: error });
 
-    if (data.lotId && !(await Lot.findOne({ where: { id: data.lotId, eventId: event.id } }))) {
-      return res.status(400).json({ success: false, message: "El lote no pertenece a este evento" });
+    if (data.lotId) {
+      const lot = await Lot.findOne({ where: { id: data.lotId, eventId: event.id } });
+      if (!lot) return res.status(400).json({ success: false, message: "El lote no pertenece a este evento" });
+      if (isParking(lot)) return res.status(400).json({ success: false, message: NO_PARKING_PACKS });
     }
     const lotId = data.lotId || pack.lotId;
     const quantity = data.quantity || pack.quantity;

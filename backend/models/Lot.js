@@ -40,6 +40,14 @@ const Lot = sequelize.define("Lot", {
     allowNull: false,
     validate: { min: 0 },
   },
+  // "ticket" = entrada (una persona). "parking" = estacionamiento: emite un ParkingPass, nunca
+  // un Ticket, y no participa de las tandas. No se cambia después de crear el lote
+  kind: {
+    type: DataTypes.STRING(10),
+    allowNull: false,
+    defaultValue: "ticket",
+    validate: { isIn: [["ticket", "parking"]] },
+  },
   // Orden en que se muestran los lotes
   position: {
     type: DataTypes.INTEGER,

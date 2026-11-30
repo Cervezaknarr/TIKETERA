@@ -873,3 +873,137 @@ docs/postgres-totalizadores.md          NUEVO (PC.11): guion para Postgres en la
 | Falla de la carga inicial impide arrancar | Ensayo con copia local antes del deploy; mensaje claro en el log |
 | `SQLite` en memoria no admite transacciones simultáneas | La concurrencia real solo se prueba en Postgres (PC.12) |
 | ES.xx sin commit | Conviene aprobarlo y commitearlo (o trabajar en rama) antes de PC.xx |
+
+---
+
+# PLAN — Estacionamiento (2026-11-30)
+
+Tareas: `TAREAS.md` > «Estacionamiento (EC.xx)». Depende de los totalizadores (PC.xx), commit `e5a48a8`.
+**Estado (2026-11-30):** programado en la rama `estacionamiento` (con commit y push); faltan revisión independiente, ensayo en
+Postgres y aprobación del usuario. Ver `TAREAS.md`.
+
+## EC-1. Objetivo y decisiones del usuario
+Vender estacionamiento por evento, con su precio y cupo, y controlarlo en el ingreso.
+
+- Los $20.000 son el **precio del estacionamiento en puerta**, para quien llega sin reserva previa y solo si queda
+  lugar. Lo **define el organizador** en cada evento. Es **solo un aviso**: el sistema no cobra ni vende en puerta, ni
+  controla el lugar físico disponible.
+- Se puede comprar estacionamiento **sin** comprar entrada. Siempre se avisa que **no incluye la entrada al evento**.
+- Tope propio por compra: no cuenta para el tope de entradas.
+- **Sin tandas:** todos los lotes de estacionamiento se venden a la vez. No esperan a nadie ni hacen esperar a nadie.
+- Cada estacionamiento lleva **nombre y apellido** y **patente obligatoria**.
+- Se guarda en una **tabla nueva**.
+
+Aceptado como propuesta (el usuario puede cambiarlo): QR validado contra el nombre, patente como referencia que no
+bloquea; mismo staff con permiso por evento; un solo ingreso por QR.
+
+**Fuera de alcance:** venta o cobro en puerta, cortesías y packs de estacionamiento, modo sin conexión, lectura
+automática de patentes, que el comprador edite sus datos, borrado automático de datos.
+
+## EC-2. Modelo de datos [MODELO] [SEGURIDAD]
+
+| Cambio | Detalle |
+|---|---|
+| `Lot.kind` | `"ticket"` (por defecto) o `"parking"`. No se puede cambiar después de crear el lote |
+| `PurchaseItem.kind` | Igual, copiado al comprar. Decide qué se emite aunque el lote cambie o se borre |
+| `Event.parkingDoorPrice` | Decimal mayor que 0, nulo = no se muestra. Lo define el organizador o el admin. Solo texto informativo: no se cobra |
+| `StaffEvent.access` | `"door"` (por defecto), `"parking"` o `"both"` |
+| Tabla `ParkingPass` | `id`, `eventId`, `purchaseId`, `lotId`, `lotName`, `code` (único), `holderName`, `plate`, `status`, `usedAt`, `usedByDevice`, fechas. Índices: `(eventId, plate)`, `purchaseId` |
+| Tabla `ParkingScan` | `id` (lo genera el dispositivo), `eventId`, `passId` (nulo), `code`, `deviceId`, `staffUserId`, `scannedAt`, `result` |
+
+- Columnas nuevas de tipo como `STRING` con `isIn`, no `ENUM` (alterar un `ENUM` en Postgres es frágil).
+- **`ParkingPass.status`:** `pending` → `valid` → `used` / `void`. La fila se crea **en el checkout** (ahí se capturan
+  nombre y patente) y pasa a `valid` solo cuando se aprueba el pago. Una compra vencida la deja en `pending`, así un
+  pago aprobado tarde la puede activar. `pending` nunca se muestra como comprobante ni se admite.
+- `ParkingScan` es aparte de `Scan` para no mezclar las estadísticas de la puerta ni tocar su `ENUM`.
+- `Purchase.quantity` sigue contando **solo entradas** (0 si la compra es solo estacionamiento; bajar la validación
+  `min` del modelo a 0). Los estacionamientos se cuentan por sus líneas y pases.
+- **Patente:** mayúsculas, sin espacios, guiones ni puntos; de 5 a 10 letras o números. Sin formato por país.
+  Se permiten repetidas.
+- **Nombre y apellido:** dos palabras como mínimo, hasta 100 caracteres.
+
+## EC-3. Reglas
+
+**Regla principal: un estacionamiento nunca genera un `Ticket`.** Si algo se olvida, el escáner de la puerta no lo
+encuentra y lo rechaza.
+
+- **Lotes:** `lockedLotIds` descarta los lotes `parking` antes de calcular: nunca quedan `locked` y no cortan ni
+  encabezan las cadenas de entradas. `afterPrevious` se guarda siempre `false` en ellos.
+- El evento conserva al menos un lote de entradas. `ticketsAvailable` del evento, «Agotado», «Desde $» y el lote
+  elegido por defecto cuando hay uno solo ignoran el estacionamiento.
+- Los packs no admiten lotes de estacionamiento.
+- No se borra un lote de estacionamiento que figure en algún `PurchaseItem`. Para los lotes de entradas sigue igual
+  (solo `Purchase.lotId`): ES.08 continúa pendiente de decisión.
+- **Cupo y reserva:** igual que las entradas (`reserveStock`, vencimiento, agotar, tope de pendientes por lote y por
+  email). Tope por compra: `MAX_PARKING_PER_PURCHASE`, 10 por defecto.
+- **Anulación y devolución:** `voidPurchase` anula los pases `valid` y `pending`; los usados no se tocan.
+- **Bloqueos:** `Purchase` → `Lot` → `Ticket` → `ParkingPass` → `SalesTotals`.
+- **Totalizadores:** las líneas de estacionamiento usan las cubetas `line` y suman a la recaudación. El ingreso suma
+  solo la cubeta `admit:<lotId>`, **no** `admittedTickets` de la cabecera. La reconstrucción, la detección de
+  desactualizados y el rechequeo incluyen `ParkingPass`. `SalesTotals` no cambia de columnas.
+
+## EC-4. API [SEGURIDAD]
+
+- **Checkout:** campo nuevo `parking: [{ lotId, holderName, plate }]`, un elemento por vehículo. Un lote de
+  estacionamiento en `items` o en `packs`, o uno de entradas en `parking`, responde 400.
+- **Lotes y evento:** alta de lote con `kind`; evento con `parkingDoorPrice`. La API pública expone ambos.
+- **Precio en puerta:** el admin lo carga al crear o editar el evento. El organizador no edita eventos, así que tiene
+  ruta propia: `PUT /api/organizer/events/:eventId/parking-price` (`protect, eventManager`), body
+  `{ parkingDoorPrice }` (número o `null`), auditada. Crear los lotes de estacionamiento sigue siendo del admin.
+- **Mis entradas** (`/api/purchases/tickets/:accessToken`): suma `parking` con nombre, patente, estado y QR, solo si
+  el pase no está `pending`.
+- **Escáner**, rutas nuevas bajo `/api/checkin/events/:eventId/parking/`: `sync` (validar un código), `stats` y
+  `search` (POST, por apellido o patente, mínimo 3 caracteres, hasta 20 resultados, sin email ni datos de la compra).
+  La marca manual usa `sync` con el código del resultado. El dispositivo **no** descarga la lista completa.
+- **Permisos:** `scanAccess` exige el acceso que corresponde (`door` o `parking`). Admin y organizador del evento
+  tienen los dos. `my-events` devuelve el acceso de cada evento. El sync de la puerta no incluye estacionamientos.
+- **Modo equivocado:** no consume nada. El resultado guardado es `invalid` y la respuesta agrega
+  `reason: "parking_pass"` o `"ticket"`, calculada también en los reenvíos.
+- **Panel:** la lista de compradores incluye los pases y busca por patente, nombre y código. El CSV suma columnas
+  `Tipo`, `Titular` y `Patente`. `PUT /api/purchases/event/:eventId/parking/:passId` (`protect, eventManager`)
+  corrige nombre y patente de un pase no usado ni anulado.
+- Auditoría sin nombre ni patente. Logs sin datos personales. Respuestas con datos personales con `no-store`.
+
+## EC-5. Interfaz
+
+- **Compra:** bloque «Estacionamiento» separado, con el aviso. En el resumen, un par de campos (nombre y apellido,
+  patente) por cada uno; el primero precargado con el comprador.
+- **Leyenda**, en compra, resumen, mis entradas y email: «**No incluye la entrada al evento.**» y, si hay precio,
+  «Sin reserva previa, el estacionamiento en puerta sale $20.000, sujeto a disponibilidad de lugar.» (el importe es el
+  del evento).
+- **Mis entradas y email:** tarjeta distinta de la de una entrada, con título «ESTACIONAMIENTO», QR, código, nombre y
+  patente. Una compra solo de estacionamiento no puede quedar en «Estamos confirmando tu pago».
+- **Admin:** tipo al crear un lote; sin selector de tandas en estacionamiento; precio en puerta del evento; permiso al
+  asignar staff (admin y organizador).
+- **Organizador:** campo «Precio del estacionamiento en puerta» en su evento.
+- **Escáner:** modo Puerta o Estacionamiento según el permiso, con título y color propios. Con `both`, selector. En
+  estacionamiento: resultado con nombre y patente, búsqueda y «Marcar ingreso» con confirmación.
+- **Compradores:** sección aparte de estacionamiento (vendidos, disponibles, ingresaron, recaudado).
+
+## EC-6. Archivos principales
+`models/` (`Lot`, `PurchaseItem`, `Event`, `StaffEvent`, nuevos `ParkingPass` y `ParkingScan`) · `utils/` (`tiers`,
+`lots`, `purchases`, `salesTotals`, `salesStats`, `staffEvents`, `mailer`, `buyersQuery`, `buyersCsv`, nuevo
+`parking`) · `controllers/` (`purchase`, `checkin`, `lot`, `pack`, `event`, `user`, `organizer`) ·
+`middleware/authMiddleware.js` · `routes/` · `server.js` · `frontend/` (`index.html`, `common.js`, estilos,
+`adminGt`, `organizadorGt`, `staffGt`) · `scripts/seedDemo.js` · `docs/`.
+
+## EC-7. Despliegue y riesgos
+
+**Despliegue** (lo ordena el usuario): copia de la base, sin ventas ni puerta en curso, `DB_SYNC_ALTER=true` para ese
+deploy (cuatro columnas en tablas existentes), verificar el arranque y volver a `false`. En local, `datos-local/` usa
+`alter=false`: **hace falta una base nueva** (con `alter` sobre datos, SQLite borra compras).
+
+| Riesgo | Mitigación |
+|---|---|
+| Un estacionamiento termina como `Ticket` y deja entrar a una persona | Emisión filtrada por `PurchaseItem.kind`; tests en webhook, pago tardío y escáner |
+| **Volver a la versión anterior con lotes de estacionamiento creados:** el código viejo los vende como entradas | Antes de revertir, agotar esos lotes y resolver las compras pendientes que los incluyan |
+| Staff existente cambia de permisos | `door` por defecto: conservan lo que hacían |
+| Sin señal en el estacionamiento | Es solo en línea; CSV como respaldo. Probar la señal antes del evento |
+| Códigos buscables por el staff de estacionamiento | Mínimo 3 caracteres, 20 resultados, permiso por evento, ingreso auditado |
+| Nombre y patente de compras abandonadas quedan guardados | Retención a definir (D-3) |
+
+## EC-8. Dudas abiertas
+- **D-1 (resuelta, 2026-11-30):** los $20.000 son el estacionamiento en puerta sin reserva previa, si hay lugar; lo
+  define el organizador.
+- **D-2:** ¿un solo ingreso por QR está bien, o el auto puede salir y volver? (supuesto: uno)
+- **D-3:** ¿cuánto tiempo se guardan nombres y patentes? (supuesto v1: igual que los datos de compradores)

@@ -8,6 +8,21 @@ const ageOf = (e) => e.minAge || (e.adultsOnly ? 18 : null);
 // Un lote es comprable si tiene cupo y no es una tanda bloqueada (locked ausente = no bloqueado)
 const lotBuyable = (l) => !l.locked && l.ticketsAvailable > 0;
 const money = (n) => '$' + Number(n).toLocaleString('es-AR');
+// Estacionamiento: lotes y líneas con kind "parking". La leyenda es la del servidor (utils/parking.js)
+const isParking = (x) => !!x && x.kind === 'parking';
+// Líneas de una compra de un solo tipo: las de estacionamiento (true) o las de entradas (false)
+const linesOfKind = (lines, parking) => (lines || []).filter(i => isParking(i) === parking);
+const PARKING_NOT_INCLUDED = 'No incluye la entrada al evento.';
+const doorPriceNotice = (price) => price == null || !(Number(price) > 0) ? ''
+  : `Sin reserva previa, el estacionamiento en puerta sale ${money(price)}, sujeto a disponibilidad de lugar.`;
+
+// Nombre del archivo según los filtros, igual que el del servidor
+const exportFileName = (title, { status, q, type }) => 'compradores-' + [
+  title.replace(/[^\w-]+/g, '_'),
+  { completed: 'pagadas', pending: 'pendientes', failed: 'rechazadas', refunded: 'devueltas' }[status],
+  { tickets: 'entradas', parking: 'estacionamiento' }[type],
+  q ? 'busqueda' : '',
+].filter(Boolean).join('-') + '.csv';
 
 function flash(text, type = 'ok') {
   $('msg').innerHTML = text ? `<div class="msg ${type}">${esc(text)}</div>` : '';
@@ -47,7 +62,8 @@ async function resendTicketsEmail(eventId, purchaseId, btn) {
 
 // Panel (admin y organizador): anular las entradas de una compra pagada. No devuelve la plata
 async function voidPurchaseTickets(eventId, purchaseId, btn) {
-  const input = window.prompt('Las entradas de ' + btn.dataset.name + ' dejarán de ser válidas en la puerta. Esto no devuelve el dinero.\n\nIndicá el motivo (sin datos personales del comprador: ni email ni DNI) de la anulación (3 a 200 caracteres):');
+  const what = btn.dataset.parking ? 'Las entradas y estacionamientos de ' : 'Las entradas de ';
+  const input = window.prompt(what + btn.dataset.name + ' dejarán de ser válidas en la puerta. Esto no devuelve el dinero.\n\nIndicá el motivo (sin datos personales del comprador: ni email ni DNI) de la anulación (3 a 200 caracteres):');
   if (input === null) return;
   const reason = input.trim();
   if (reason.length < 3 || reason.length > 200) {
@@ -85,6 +101,11 @@ function salesStatsFromTotals({ rows, lots = [], packs = [] } = {}) {
   const lines = rows.filter(r => r.kind === 'line' &&
     ['soldTickets', 'soldCents', 'pendingTickets', 'refundedTickets'].some(f => num(r[f])));
   const admits = rows.filter(r => r.kind === 'admit');
+  // El estacionamiento va aparte: no son entradas ni personas. La recaudación total sí lo incluye
+  const ticketLots = lots.filter(l => l.kind !== 'parking');
+  const parkingLots = lots.filter(l => l.kind === 'parking');
+  const parkingIds = new Set(parkingLots.map(l => l.id));
+  const ticketLines = lines.filter(r => !parkingIds.has(r.lotId));
 
   const group = (lotId, lot) => {
     const own = lines.filter(r => r.lotId === lotId);
@@ -137,27 +158,28 @@ function salesStatsFromTotals({ rows, lots = [], packs = [] } = {}) {
   };
 
   const currentIds = new Set(lots.map(l => l.id));
-  const deletedIds = [...new Set(lines.filter(r => !currentIds.has(r.lotId)).map(r => r.lotId))];
+  const deletedIds = [...new Set(ticketLines.filter(r => !currentIds.has(r.lotId)).map(r => r.lotId))];
   const noLotSold = num(header.noLotTickets);
   const noLotCents = num(header.noLotCents);
 
   return {
     totals: {
-      sold: sum(lines, 'soldTickets') + noLotSold,
+      sold: sum(ticketLines, 'soldTickets') + noLotSold,
       revenue: pesos(num(header.revenueCents)),
       courtesies: num(header.courtesyTickets),
       admitted: num(header.admittedTickets),
       admittable: num(header.admittableTickets),
-      available: sum(lots, 'ticketsAvailable'),
-      pending: sum(lines, 'pendingTickets') + num(header.pendingNoLotTickets),
+      available: sum(ticketLots, 'ticketsAvailable'),
+      pending: sum(ticketLines, 'pendingTickets') + num(header.pendingNoLotTickets),
     },
     lots: [
-      ...lots.map(lot => group(lot.id, lot)),
+      ...ticketLots.map(lot => group(lot.id, lot)),
       ...deletedIds.map(id => group(id, null))
         .sort((a, b) => a.name.localeCompare(b.name, 'es') || String(a.lotId).localeCompare(String(b.lotId))),
     ],
     noLot: noLotSold || noLotCents ? { sold: noLotSold, revenue: pesos(noLotCents) } : null,
     roundingAdjustment: pesos(num(header.roundingCents)),
+    ...(parkingLots.length ? { parking: parkingLots.map(lot => group(lot.id, lot)) } : {}),
   };
 }
 
@@ -174,9 +196,27 @@ function renderSalesStats(stats, { showCourtesies = false } = {}) {
   const card = (label, value, note = '') =>
     `<div class="card stat"><div class="muted">${label}</div><div class="statv">${value}</div>${note}</div>`;
   const courtesyCount = showCourtesies ? num(totals.courtesies) : 0;
+  const parking = stats.parking || [];
+  const parkingSection = !parking.length ? '' : `
+  <section class="ss" aria-labelledby="ssParkingTitle">
+    <div class="ss-head"><h3 id="ssParkingTitle">Estacionamiento</h3></div>
+    <ul class="ss-list">${parking.map(l => `<li class="card ss-lot">
+      <div class="ss-top">
+        <div class="ss-id">
+          <h4 class="ss-name">${esc(l.name)}</h4>
+          ${l.status === 'sold_out' ? '<span class="tag soldout">Agotado</span>' : '<span class="tag onsale">En venta</span>'}
+        </div>
+        <p class="ss-fig ss-sold"><b>${num(l.sold)}</b> <span>de ${num(l.quantity)} vendidos</span></p>
+        <p class="ss-fig ss-money"><b>${money(l.revenue)}</b> <span>recaudado</span></p>
+      </div>
+      <p class="ss-meta"><span>Disponibles: <b>${num(l.available)}</b></span> <span>Ingresaron: <b>${num(l.admitted)} de ${num(l.sold)}</b></span></p>
+      ${num(l.pending) || num(l.refunded) ? `<p class="ss-fine">${num(l.pending) ? `<span>En pago: ${num(l.pending)}</span>` : ''} ${num(l.refunded) ? `<span>Devueltos: ${num(l.refunded)}</span>` : ''}</p>` : ''}
+    </li>`).join('')}
+    </ul>
+  </section>`;
   const cards = `<div class="stats ss-stats">
     ${card('Entradas vendidas', num(totals.sold), num(totals.pending) > 0 ? `<div class="ss-stat-note">En pago: ${num(totals.pending)}</div>` : '')}
-    ${card('Recaudado', money(totals.revenue))}
+    ${card('Recaudado', money(totals.revenue), parking.length ? '<div class="ss-stat-note">Incluye estacionamiento</div>' : '')}
     ${courtesyCount > 0 ? card('Cortesías', courtesyCount) : ''}
     ${card('Ingresaron', `${num(totals.admitted)} / ${num(totals.admittable)}`)}
     ${card('Disponibles', num(totals.available))}
@@ -187,7 +227,7 @@ function renderSalesStats(stats, { showCourtesies = false } = {}) {
   <section class="ss" aria-labelledby="ssTitle">
     <div class="ss-head"><h3 id="ssTitle">Ventas por tanda</h3>${head}</div>
     ${body}
-  </section>`;
+  </section>${parkingSection}`;
   if (!lots.length && !showNoLot) return section('', '<p class="muted">Este evento todavía no tiene tandas ni ventas.</p>');
 
   const many = lots.length > 3;
@@ -278,6 +318,43 @@ function renderSalesStats(stats, { showCourtesies = false } = {}) {
   );
 }
 
+// Qué controla un staff en un evento (admin y organizador)
+const accessLabels = { door: 'Puerta', parking: 'Estacionamiento', both: 'Puerta y estacionamiento' };
+const accessSelect = (attrs, value = 'door') =>
+  `<select ${attrs}>${Object.entries(accessLabels).map(([v, label]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
+const hasParking = (event) => (event.lots || []).some(isParking);
+
+// ---------- Panel (admin y organizador): vencimiento de los tokens de Mercado Pago ----------
+const EXPIRY_WARNING_DAYS = 30;
+const daysText = (n) => `${n} ${n === 1 ? 'día' : 'días'}`;
+// Contador a partir de { date, estimated, daysLeft } que arma el servidor. Una estimación nunca
+// se muestra en verde ni afirma que venció: Mercado Pago no informa la fecha real
+function tokenExpiryHtml(expiry) {
+  if (!expiry) return '';
+  const { date, estimated, daysLeft } = expiry;
+  const text = daysLeft > 0 ? `Vence en ${daysText(daysLeft)}`
+    : daysLeft === 0 ? 'Vence hoy'
+    : estimated ? 'Puede haber vencido' : `Venció hace ${daysText(-daysLeft)}`;
+  const cls = daysLeft < 0 ? 'failed' : daysLeft <= EXPIRY_WARNING_DAYS ? 'expiring' : estimated ? '' : 'completed';
+  const [year, month, day] = date.split('-');
+  return `<span class="tag ${cls}">${text}</span><br><small class="muted">${day}/${month}/${year}${estimated ? ' · estimado' : ''}</small>`;
+}
+// Celda de la tabla de cuentas: contador y fecha editable
+const tokenExpiryCell = (eventId, account, reload) => `${tokenExpiryHtml(account.expiry)}
+  <div class="expiry-edit">
+    <input type="date" id="exp_${account.id}" value="${account.expiresOn || ''}" aria-label="Fecha de vencimiento del token de ${esc(account.name)}">
+    <button type="button" class="ghost" onclick="saveTokenExpiry('${eventId}', '${account.id}', ${reload})">Guardar fecha</button>
+  </div>`;
+async function saveTokenExpiry(eventId, accountId, reload) {
+  const value = $('exp_' + accountId).value;
+  try {
+    await api(`/organizer/events/${eventId}/payments/accounts/${accountId}/expiry`, { method: 'PUT', auth: true, body: { expiresOn: value || null } });
+    await reload(eventId);
+    flash(value ? 'Vencimiento guardado' : 'Se quitó la fecha: se muestra la estimación');
+  } catch (err) { flash(err.message, 'err'); }
+}
+const tokenExpiryHelp = '<p class="muted">Mercado Pago no informa cuándo vence el token. Cargá la fecha si la sabés; si no, se <b>estima</b> en 180 días desde que se cargó la cuenta (lo que duran los tokens obtenidos por OAuth) y puede no coincidir con la real.</p>';
+
 // ---------- Panel (admin y organizador): pantalla Compradores ----------
 // Diseño: docs/ux/compradores-paginado.md. Las estadísticas y la lista (paginada y buscada en el
 // servidor) se piden, cargan y fallan por separado
@@ -306,7 +383,9 @@ function setBusy(el, busy) {
   else el.removeAttribute('aria-disabled');
 }
 
-const buyersShell = () => `
+const buyerTypes = { all: 'Entradas y estacionamiento', tickets: 'Solo entradas', parking: 'Solo estacionamiento' };
+// `withType`: el evento tiene estacionamiento y se puede filtrar por tipo
+const buyersShell = (withType = false) => `
   <p class="bl-update">
     <button type="button" class="ghost" id="bRefresh">Actualizar</button>
     <span class="muted" id="bUpdated"></span>
@@ -318,7 +397,7 @@ const buyersShell = () => `
     <div class="toolbar bl-toolbar">
       <form class="bl-search" id="bForm" role="search" method="post" novalidate>
         <div class="bl-field">
-          <label for="bSearch">Buscar por nombre, email, lote o código</label>
+          <label for="bSearch">Buscar por nombre, email, lote, código o patente</label>
           <input id="bSearch" type="search" maxlength="100" autocomplete="off" autocapitalize="none"
                  spellcheck="false" enterkeyhint="search" aria-describedby="bHint">
         </div>
@@ -328,10 +407,14 @@ const buyersShell = () => `
         <label for="bFilter">Estado</label>
         <select id="bFilter">${Object.entries(buyerFilters).map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
       </div>
+      ${withType ? `<div class="bl-filter">
+        <label for="bType">Mostrar</label>
+        <select id="bType">${Object.entries(buyerTypes).map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+      </div>` : ''}
       <button type="button" class="ghost" id="bExport" aria-describedby="bExportHelp">Exportar CSV</button>
     </div>
     <p class="bl-hint" id="bHint"></p>
-    <p class="bl-hint" id="bExportHelp">El CSV incluye todas las compras del evento, sin importar el filtro ni la búsqueda.</p>
+    <p class="bl-hint" id="bExportHelp">El CSV incluye todas las compras de la lista (todas las páginas) con los filtros y la búsqueda aplicados. Para bajar todo, elegí el estado «Todas».</p>
     <p class="msg err hidden" id="bExportError" role="alert"></p>
     <p class="ss-sr" id="bExportStatus" role="status"></p>
     <p class="bl-status" id="bStatus" role="status" tabindex="-1"></p>
@@ -351,12 +434,14 @@ async function showBuyers(eventId, { loadEvent, page, renderStats, rowTag = () =
     eventId, renderStats, rowTag, event: null, timer: null,
     statsSeq: 0, statsAt: null, listSeq: 0, query: { page: 1, status: 'completed', q: '' },
     failed: false, hasRows: false, loading: false, totalPages: 0, refreshing: false, exporting: false,
+    withType: false,
   };
   $('view').innerHTML = '<p class="muted">Cargando…</p>';
   try {
     screen.event = await loadEvent();
     if (buyersScreen !== screen) return;
-    $('view').innerHTML = page(screen.event, buyersShell());
+    screen.withType = hasParking(screen.event);
+    $('view').innerHTML = page(screen.event, buyersShell(screen.withType));
   } catch (err) {
     if (buyersScreen !== screen) return;
     $('view').innerHTML = '';
@@ -366,6 +451,7 @@ async function showBuyers(eventId, { loadEvent, page, renderStats, rowTag = () =
   $('bSearch').addEventListener('input', onBuyersTyping);
   $('bForm').addEventListener('submit', (ev) => { ev.preventDefault(); searchBuyers(); });
   $('bFilter').addEventListener('change', () => searchBuyers());
+  if (screen.withType) $('bType').addEventListener('change', () => searchBuyers());
   $('bPrev').addEventListener('click', () => turnBuyersPage(-1));
   $('bNext').addEventListener('click', () => turnBuyersPage(1));
   $('bRefresh').addEventListener('click', refreshBuyers);
@@ -440,9 +526,10 @@ function searchBuyers() {
   if (!screen) return;
   clearTimeout(screen.timer);
   $('bHint').textContent = '';
-  const query = { page: 1, status: $('bFilter').value, q: $('bSearch').value.trim() };
+  const type = screen.withType ? $('bType').value : 'all';
+  const query = { page: 1, status: $('bFilter').value, q: $('bSearch').value.trim(), ...(type === 'all' ? {} : { type }) };
   const last = screen.query;
-  if (!screen.failed && query.page === last.page && query.status === last.status && query.q === last.q) return;
+  if (!screen.failed && query.page === last.page && query.status === last.status && query.q === last.q && query.type === last.type) return;
   return loadBuyersPage(query, { mode: 'search' });
 }
 
@@ -528,7 +615,9 @@ async function loadBuyersPage(query, { mode, retried = false } = {}) {
         loadBuyersPage({ ...screen.query, page: 1 }, { mode: 'page' });
       }]]);
     } else if (!query.q) {
-      $('bStatus').textContent = emptyBuyers[query.status];
+      $('bStatus').textContent = query.type
+        ? `No hay compras con ${query.type === 'parking' ? 'estacionamiento' : 'entradas'}${query.status === 'all' ? '.' : ` en «${buyerFilters[query.status]}».`}`
+        : emptyBuyers[query.status];
     } else {
       $('bStatus').textContent = `No hay compras que coincidan con «${query.q}»` +
         (query.status === 'all' ? '.' : ` en «${buyerFilters[query.status]}».`);
@@ -554,7 +643,7 @@ async function loadBuyersPage(query, { mode, retried = false } = {}) {
   $('bStatus').textContent = `${total} ${total === 1 ? 'compra' : 'compras'}` +
     (totalPages > 1 ? ` · mostrando ${from}–${from + purchases.length - 1}` : '') +
     (query.q ? ` · resultados para «${query.q}»` : '');
-  $('bList').innerHTML = buyersTable(purchases, screen.event.id, screen.rowTag);
+  $('bList').innerHTML = buyersTable(purchases, screen.event.id, screen.rowTag, hasParking(screen.event), query.type);
   $('bPage').textContent = `Página ${data.page} de ${totalPages}`;
   $('bPrev').disabled = data.page <= 1;
   $('bNext').disabled = data.page >= totalPages;
@@ -566,7 +655,12 @@ async function loadBuyersPage(query, { mode, retried = false } = {}) {
 }
 
 // Filas de la lista (data-label y role: en celular cada fila se ve como tarjeta)
-function buyersTable(purchases, eventId, rowTag) {
+// Con estacionamiento (`parkingEvent`, o algún vehículo en la página) va en su propia columna.
+// Con el filtro de tipo (`type`) se muestra solo la columna elegida
+function buyersTable(purchases, eventId, rowTag, parkingEvent = false, type) {
+  const split = parkingEvent || purchases.some(p => (p.parkingPasses || []).length);
+  const showTickets = type !== 'parking';
+  const showParking = split && type !== 'tickets';
   const time = (d) => new Date(d).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
   const code = (t) => `<span class="tag ${esc(t.status)}" title="${t.status === 'used' ? 'Ingresó a las ' + time(t.usedAt) : ''}">${esc(t.code)}${t.status === 'used' ? ' ✓<span class="ss-sr"> ingresó</span>' : t.status === 'void' ? '<span class="ss-sr"> anulada</span>' : ''}</span>`;
   const actions = (p) => {
@@ -574,16 +668,45 @@ function buyersTable(purchases, eventId, rowTag) {
     return `<a href="/#/entradas/${esc(p.accessToken)}" target="_blank" rel="noopener" aria-label="Ver entradas de ${name}">Ver entradas</a><br>
           <button class="ghost" aria-label="Copiar link de ${name}" onclick="copyPurchaseLink('${esc(p.accessToken)}', this)">Copiar link</button>
           <button class="ghost" aria-label="Enviar mail a ${name}" data-email="${esc(p.buyerEmail)}" onclick="resendTicketsEmail('${eventId}', '${p.id}', this)">Enviar mail</button>
-          <button class="ghost danger" aria-label="Anular entradas de ${name}" data-name="${name}" onclick="voidPurchaseTickets('${eventId}', '${p.id}', this)">Anular</button>`;
+          <button class="ghost danger" aria-label="Anular entradas de ${name}" data-name="${name}"${(p.parkingPasses || []).length ? ' data-parking="1"' : ''} onclick="voidPurchaseTickets('${eventId}', '${p.id}', this)">Anular</button>`;
   };
+  const passState = { pending: 'sin pagar', valid: '', used: 'ingresó', void: 'anulado' };
+  const parkingPass = (s) => {
+    const editable = s.status === 'pending' || s.status === 'valid';
+    return `<div class="bl-parking"><span class="tag ${esc(s.status)}">Estac. ${esc(s.code)}</span>
+      <b>${esc(s.plate)}</b> · ${esc(s.holderName)}${passState[s.status] ? ` <span class="muted">(${passState[s.status]})</span>` : ''}
+      ${editable ? `<button class="ghost" aria-label="Corregir datos del vehículo ${esc(s.plate)}" data-holder="${esc(s.holderName)}" data-plate="${esc(s.plate)}" onclick="editParkingPass('${eventId}', '${s.id}', this)">Corregir</button>` : ''}</div>`;
+  };
+  // "2 · VIP" o, con varios lotes, "3 · 1× General, 2× VIP"
+  const summary = (count, names, codes = '') => `${count}${names ? ` · <b>${esc(names)}</b>` : ''}${codes}`;
+  const namesOf = (lines) => lines.length === 1 ? lines[0].lotName : lines.map(i => `${i.quantity}× ${i.lotName}`).join(', ');
+  const ticketCodes = (p) => p.Tickets.length ? `<br>${p.Tickets.map(code).join(' ')}` : '';
+  // Solo entradas. El resumen guardado en la compra mezcla el estacionamiento: si lo tiene, se
+  // arma con las líneas de entradas. null = la compra no tiene entradas
+  const entries = (p) => {
+    if (!linesOfKind(p.items, true).length) return summary(esc(p.quantity), p.lotName, ticketCodes(p));
+    const tickets = linesOfKind(p.items, false);
+    return tickets.length ? summary(esc(p.quantity), namesOf(tickets), ticketCodes(p)) : null;
+  };
+  // null = la compra no tiene estacionamiento
+  const parking = (p) => {
+    const lines = linesOfKind(p.items, true);
+    const passes = p.parkingPasses || [];
+    if (!lines.length && !passes.length) return null;
+    const count = lines.length ? lines.reduce((n, i) => n + Number(i.quantity), 0) : passes.length;
+    return summary(count, lines.length ? namesOf(lines) : passes[0].lotName, passes.map(parkingPass).join(''));
+  };
+  const cell = (content, label) => content === null
+    ? '<td role="cell" class="bl-empty"><span class="muted" aria-label="Ninguno">—</span></td>'
+    : `<td role="cell"${label ? ` data-label="${label}"` : ''}>${content}</td>`;
   return `
-  <div class="table-wrap"><table class="bl-table" role="table">
-    <thead role="rowgroup"><tr role="row">${['Comprador', 'Entradas', 'Total', 'Estado', 'Fecha', '<span class="ss-sr">Acciones</span>']
+  <div class="table-wrap"><table class="bl-table${split ? ' bl-split' : ''}" role="table">
+    <thead role="rowgroup"><tr role="row">${['Comprador', ...(showTickets ? ['Entradas'] : []), ...(showParking ? ['Estacionamiento'] : []), 'Total', 'Estado', 'Fecha', '<span class="ss-sr">Acciones</span>']
       .map(h => `<th role="columnheader">${h}</th>`).join('')}</tr></thead>
     <tbody role="rowgroup">${purchases.map(p => `
       <tr role="row">
         <td role="cell"><b>${esc(p.buyerName)}</b>${rowTag(p)}<br><span class="muted">${esc(p.buyerEmail)}</span></td>
-        <td role="cell">${esc(p.quantity)}${p.lotName ? ` · <b>${esc(p.lotName)}</b>` : ''}${p.Tickets.length ? `<br>${p.Tickets.map(code).join(' ')}` : ''}</td>
+        ${showTickets ? cell(entries(p), split ? 'Entradas' : '') : ''}${showParking ? cell(parking(p), 'Estacionamiento') : ''}
         <td role="cell" data-label="Total">${money(p.totalPrice)}</td>
         <td role="cell"><span class="tag ${esc(p.status)}">${purchaseStatus[p.status]}</span></td>
         <td role="cell" class="muted" data-label="Fecha">${new Date(p.createdAt).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</td>
@@ -593,11 +716,33 @@ function buyersTable(purchases, eventId, rowTag) {
   </table></div>`;
 }
 
-// CSV de todo el evento, armado por el servidor. Se baja con la sesión en la cabecera (nunca en un enlace)
+// Corregir nombre o patente de un estacionamiento que todavía no ingresó
+async function editParkingPass(eventId, passId, btn) {
+  const holderName = window.prompt('Nombre y apellido:', btn.dataset.holder);
+  if (holderName === null) return;
+  const plate = window.prompt('Patente:', btn.dataset.plate);
+  if (plate === null) return;
+  btn.disabled = true;
+  const screen = buyersScreen;
+  try {
+    await api('/purchases/event/' + eventId + '/parking/' + passId, { method: 'PUT', auth: true, body: { holderName, plate } });
+  } catch (err) {
+    btn.disabled = false;
+    if (buyersScreen === screen) flash(err.message, 'err');
+    return;
+  }
+  if (!screen || buyersScreen !== screen) return;
+  flash('Datos del vehículo actualizados');
+  reloadBuyers();
+}
+
+// CSV de lo que muestra la lista (filtros y búsqueda aplicados, todas las páginas), armado por el servidor. Se baja con la sesión en la cabecera (nunca en un enlace)
 async function exportBuyers() {
   const screen = buyersScreen;
   if (!screen || screen.exporting) return;
   screen.exporting = true;
+  // Los filtros de lo que se está viendo (si se cambian mientras baja, el archivo no cambia)
+  const { page, ...filters } = screen.query;
   const current = () => buyersScreen === screen;
   const button = $('bExport');
   button.textContent = $('bExportStatus').textContent = 'Preparando CSV…';
@@ -605,7 +750,11 @@ async function exportBuyers() {
   $('bExportError').classList.add('hidden');
   let serverMessage = '';
   try {
-    const res = await fetch(`${API}/purchases/event/${screen.eventId}/export`, { headers: { Authorization: 'Bearer ' + session.token } });
+    const res = await fetch(`${API}/purchases/event/${screen.eventId}/export`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + session.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(filters),
+    });
     if (res.status === 401) onUnauthorized();
     if (!res.ok) {
       serverMessage = (await res.json().catch(() => ({}))).message || 'Error ' + res.status;
@@ -615,7 +764,7 @@ async function exportBuyers() {
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
     a.href = url;
-    a.download = `compradores-${screen.event.title.replace(/[^\w-]+/g, '_')}.csv`;
+    a.download = exportFileName(screen.event.title, filters);
     a.click();
     // Los navegadores de celular necesitan un momento antes de liberar la URL
     setTimeout(() => URL.revokeObjectURL(url), 2000);

@@ -37,6 +37,18 @@ label { display:block; font-size:.85rem; color:var(--muted); margin:10px 0 4px; 
 .result h2 { margin:0 0 6px; font-size:1.8rem; }
 .result.ok { background:var(--ok); }
 .result.err { background:var(--err); }
+.result.warn { background:#a85b00; }
+/* Escáner: modo estacionamiento bien distinguible de la puerta (además del título) */
+.scan-modes { display:flex; gap:8px; margin-bottom:12px; }
+.scan-modes.hidden { display:none; }
+.scan-modes button { flex:1; }
+.scan-card.mode-parking { border:3px dashed #a85b00; }
+.scan-matches { list-style:none; padding:0; margin:12px 0 0; }
+.scan-matches li { display:flex; gap:10px; align-items:center; justify-content:space-between; padding:10px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+/* Panel: estacionamiento en compradores, staff y precio en puerta */
+.bl-parking { margin-top:6px; overflow-wrap:anywhere; }
+.check-access { display:block; margin:0 0 8px 26px; font-size:.85rem; }
+.parking-price { margin-bottom:12px; }
 .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:14px; }
 .stat { padding:12px 14px; }
 .statv { font-size:1.5rem; font-weight:700; margin-top:4px; }
@@ -51,6 +63,9 @@ th { color:var(--muted); font-weight:600; font-size:.8rem; }
 .tag.used, .tag.completed { color:var(--ok); border-color:var(--ok); }
 .tag.failed, .tag.void, .tag.refunded { color:var(--err); border-color:var(--err); }
 .tag.pending { color:var(--muted); }
+.tag.expiring { color:#a85b00; border-color:#a85b00; }
+.expiry-edit { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.expiry-edit input { width:auto; }
 select { font:inherit; width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); }
 h2 { margin-top:0; }
 .scanner { position:relative; margin-top:12px; border-radius:12px; overflow:hidden; background:#000; aspect-ratio:1; }
@@ -69,6 +84,11 @@ button.danger { color:var(--err); border-color:var(--err); }
 .lotrow label { margin-top:0; }
 .lotrow > .grow { flex:2; }
 .lotrow > .fit { flex:0 0 auto; }
+/* Alta de evento: con el selector de tipo las columnas no entran en una línea sin recortarse */
+#lotRows .lotrow { flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
+#lotRows .lotrow > div { min-width:110px; }
+#lotRows .lotrow > .grow { flex:2 1 170px; }
+#lotRows .lotrow > .fit { min-width:0; }
 .choice { display:flex; align-items:center; gap:10px; padding:10px 12px; margin:6px 0; border:1px solid var(--border); border-radius:10px; cursor:pointer; }
 .choice input { width:auto; margin:0; }
 .choice.sold { opacity:.55; cursor:default; }

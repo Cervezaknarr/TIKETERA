@@ -7,7 +7,10 @@
  * - Siempre dentro de la transacción de la operación, con la compra bloqueada y su estado
  *   revalidado (de ahí sale la idempotencia: sin transición no hay escritura).
  * - Es lo último que toca la transacción antes del commit. Orden global de bloqueos:
- *   Purchase -> Lot -> Ticket -> SalesTotals (cabecera `event` y después las cubetas por clave).
+ *   Purchase -> Lot -> Ticket -> ParkingPass -> SalesTotals (cabecera `event` y después las
+ *   cubetas por clave).
+ * - El estacionamiento suma en las cubetas `line` y en la recaudación; su ingreso va solo a la
+ *   cubeta `admit:<lotId>`, nunca a los ingresos de personas de la cabecera.
  * - El `updatedAt` de la cabecera queda igual o más nuevo que el de las compras y entradas del
  *   evento: así el arranque detecta lo escrito sin totalizar. Un cambio en Purchases o Tickets
  *   que no pase por acá (no cambia ningún número) se guarda con `silent: true`.
@@ -19,6 +22,7 @@ const SalesTotal = require("../models/SalesTotal");
 const Purchase = require("../models/Purchase");
 const PurchaseItem = require("../models/PurchaseItem");
 const Ticket = require("../models/Ticket");
+const ParkingPass = require("../models/ParkingPass");
 const { audit } = require("./audit");
 
 const HEADER = "event";
@@ -101,10 +105,12 @@ const lineBucket = (line) => {
  * @param {Array} [data.lines] sus PurchaseItem (vacío en compras viejas y cortesías)
  * @param {Array<{lotId: ?string, total: number, used: number}>} [data.ticketCounts] entradas
  *   de la compra agrupadas por `Ticket.lotId` (solo cuentan en `completed`)
+ * @param {Array<{lotId: string, used: number}>} [data.parkingCounts] estacionamientos de la
+ *   compra que ingresaron, por lote (solo cuentan en `completed`)
  * @param {?string} status
  * @returns {Map<string, object>} cubeta -> descripción y contadores. Vacío si no aporta nada
  */
-const contributionOf = ({ purchase, lines, ticketCounts = [] }, status) => {
+const contributionOf = ({ purchase, lines, ticketCounts = [], parkingCounts = [] }, status) => {
   const result = new Map();
   if (status !== "completed" && status !== "pending" && status !== "refunded") return result;
   const header = () => entryIn(result, HEADER, HEADER);
@@ -118,6 +124,11 @@ const contributionOf = ({ purchase, lines, ticketCounts = [] }, status) => {
       if (used && lot && !purchase.courtesy) {
         entryIn(result, `admit:${lot}`, "admit", { lotId: lot }).admittedTickets += used;
       }
+    }
+    for (const { lotId, used } of parkingCounts) {
+      if (!used || purchase.courtesy) continue;
+      header(); // la cabecera también se escribe: es el bloqueo y la fecha del evento
+      entryIn(result, `admit:${lotId}`, "admit", { lotId }).admittedTickets += used;
     }
   }
 
@@ -192,6 +203,17 @@ const countTickets = (tickets) => {
     const count = byLot.get(key);
     count.total += 1;
     if (ticket.status === "used") count.used += 1;
+  }
+  return [...byLot.values()];
+};
+
+// Estacionamientos que ingresaron, por lote
+const countParking = (passes) => {
+  const byLot = new Map();
+  for (const pass of passes) {
+    if (pass.status !== "used") continue;
+    if (!byLot.has(pass.lotId)) byLot.set(pass.lotId, { lotId: pass.lotId, used: 0 });
+    byLot.get(pass.lotId).used += 1;
   }
   return [...byLot.values()];
 };
@@ -310,7 +332,20 @@ const recordPurchaseTransition = async (purchase, from, to, transaction) => {
           transaction,
         })
       : [];
-  const data = { purchase, lines, ticketCounts: countTickets(tickets) };
+  const passes =
+    from === "completed" || to === "completed"
+      ? await ParkingPass.findAll({
+          where: { purchaseId: purchase.id },
+          attributes: ["lotId", "status"],
+          transaction,
+        })
+      : [];
+  const data = {
+    purchase,
+    lines,
+    ticketCounts: countTickets(tickets),
+    parkingCounts: countParking(passes),
+  };
   await applyDeltas(purchase.eventId, transitionDeltas(data, from, to), transaction);
 };
 
@@ -327,6 +362,19 @@ const recordTicketUse = async (ticket, purchase, transaction) => {
   if (lotId && !purchase.courtesy) {
     deltas.set(`admit:${lotId}`, newEntry("admit", { lotId, admittedTickets: 1 }));
   }
+  await applyDeltas(purchase.eventId, deltas, transaction);
+};
+
+/**
+ * Registrar el ingreso de un vehículo. Llamar solo si el update condicional del pase
+ * ("valid" -> "used") afectó una fila
+ */
+const recordParkingUse = async (pass, purchase, transaction) => {
+  if (!transaction) throw new Error("recordParkingUse requiere una transacción");
+  if (!purchase || purchase.status !== "completed" || purchase.courtesy) return;
+  const deltas = new Map([
+    [`admit:${pass.lotId}`, newEntry("admit", { lotId: pass.lotId, admittedTickets: 1 })],
+  ]);
   await applyDeltas(purchase.eventId, deltas, transaction);
 };
 
@@ -389,7 +437,12 @@ const computeEvent = async (eventId, transaction) => {
       attributes: ["purchaseId", "lotId", "status", "updatedAt"],
       transaction,
     });
-    for (const row of [...purchases, ...tickets]) changedAt = latest(changedAt, row.updatedAt);
+    const passes = await ParkingPass.findAll({
+      where: { purchaseId: ids },
+      attributes: ["purchaseId", "lotId", "status", "updatedAt"],
+      transaction,
+    });
+    for (const row of [...purchases, ...tickets, ...passes]) changedAt = latest(changedAt, row.updatedAt);
     const group = (list) => {
       const map = new Map();
       for (const row of list) {
@@ -400,6 +453,7 @@ const computeEvent = async (eventId, transaction) => {
     };
     const itemsById = group(items);
     const ticketsById = group(tickets);
+    const passesById = group(passes);
 
     for (const purchase of purchases) {
       const lines = itemsById.get(purchase.id) || [];
@@ -412,7 +466,12 @@ const computeEvent = async (eventId, transaction) => {
           entry.lastSaleAt = latest(entry.lastSaleAt, purchase.createdAt);
         }
       }
-      const data = { purchase, lines, ticketCounts: countTickets(ticketsById.get(purchase.id) || []) };
+      const data = {
+        purchase,
+        lines,
+        ticketCounts: countTickets(ticketsById.get(purchase.id) || []),
+        parkingCounts: countParking(passesById.get(purchase.id) || []),
+      };
       for (const [bucket, part] of contributionOf(data, purchase.status)) {
         const entry = entryIn(expected, bucket, part.kind, {
           lotId: part.lotId,
@@ -556,7 +615,8 @@ const outdatedEvents = async () => {
     `SELECT "c"."eventId" AS "eventId", CASE WHEN "h"."id" IS NULL THEN 1 ELSE 0 END AS "missing" ` +
       `FROM (SELECT "u"."eventId", MAX("u"."updatedAt") AS "changedAt" FROM (` +
       `SELECT "eventId", "updatedAt" FROM "Purchases" ` +
-      `UNION ALL SELECT "eventId", "updatedAt" FROM "Tickets") AS "u" GROUP BY "u"."eventId") AS "c" ` +
+      `UNION ALL SELECT "eventId", "updatedAt" FROM "Tickets" ` +
+      `UNION ALL SELECT "eventId", "updatedAt" FROM "ParkingPasses") AS "u" GROUP BY "u"."eventId") AS "c" ` +
       `LEFT JOIN "SalesTotals" AS "h" ON "h"."eventId" = "c"."eventId" AND "h"."bucket" = 'event' ` +
       `WHERE "h"."id" IS NULL OR "c"."changedAt" > "h"."updatedAt"`,
     { type: QueryTypes.SELECT }
@@ -599,6 +659,7 @@ const recheckSalesTotals = async (since) => {
   const ids = new Set([
     ...(await distinctEventIds(Purchase, where)),
     ...(await distinctEventIds(Ticket, where)),
+    ...(await distinctEventIds(ParkingPass, where)),
     ...(await outdatedEvents()).map((event) => event.eventId),
   ]);
   let repaired = 0;
@@ -634,6 +695,7 @@ module.exports = {
   contributionOf,
   recordPurchaseTransition,
   recordTicketUse,
+  recordParkingUse,
   readEventTotals,
   rebuildEvent,
   eventIdsToCheck,

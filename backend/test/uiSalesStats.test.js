@@ -504,7 +504,7 @@ for (const panel of PANELS) {
     // Los números salen de los totalizadores, no de la lista (1 compra) ni del evento (999 disponibles)
     assert.deepEqual(totalsOf(shown)[0], ["Entradas vendidas", "89"]);
     assert.deepEqual(totalsOf(shown).at(-1), ["Disponibles", "140"]);
-    assert.match(html, /<label for="bSearch">Buscar por nombre, email, lote o código<\/label>/);
+    assert.match(html, /<label for="bSearch">Buscar por nombre, email, lote, código o patente<\/label>/);
     assert.match(html, /<label for="bFilter">Estado<\/label>/);
     assert.match(env.get("bList").innerHTML, /ABC123/);
     assert.deepEqual(env.calls.filter((c) => c.includes("/purchases/")).sort(),

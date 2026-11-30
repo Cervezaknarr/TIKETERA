@@ -17,6 +17,12 @@ const {
 
 const EVENT_TITLE = "Demo: Fiesta de prueba";
 const ORGANIZER_EMAIL = "organizador.demo@local.test";
+// Staff de demo: uno por tipo de acceso. Comparten la clave del organizador
+const DEMO_STAFF = [
+  { email: "puerta.demo@local.test", name: "Puerta Demo", access: "door" },
+  { email: "playa.demo@local.test", name: "Playa Demo", access: "parking" },
+  { email: "ambos.demo@local.test", name: "Puerta y Playa Demo", access: "both" },
+];
 const USAGE = "Uso: npm run seed:demo -- --db <archivo-demo.sqlite | URL de Postgres local de prueba>";
 
 const FIRST = ["Ana", "Bruno", "Camila", "Diego", "Elena", "Facundo", "Gisela", "Hernán", "Inés", "Joaquín",
@@ -64,13 +70,22 @@ const seed = async ({ api, sequelize }) => {
     location: "Salón de pruebas",
     status: "published",
     organizerId,
+    parkingDoorPrice: 20000,
     lots: [
       { name: "VIP", price: 12000, quantity: 40 },
       { name: "General 1", price: 5000, quantity: 40 },
       { name: "General 2", price: 6500, quantity: 60, afterPrevious: true },
       { name: "General 3", price: 8000, quantity: 50, afterPrevious: true },
+      { name: "Estacionamiento", price: 15000, quantity: 30, kind: "parking" },
     ],
   });
+  for (const { email, name, access } of DEMO_STAFF) {
+    const found = await User.findOne({ where: { email } });
+    if (found && found.role !== "staff") throw new ScriptError(`${email} ya existe y no es staff`);
+    const body = { password, eventAccess: { [event.id]: access } };
+    if (found) await api.ok("PUT", `/api/users/${found.id}`, { ...body, eventIds: [event.id] });
+    else await api.ok("POST", "/api/users", { ...body, name, email, role: "staff", eventIds: [event.id] });
+  }
   const lot = Object.fromEntries(event.lots.map((l) => [l.name, l.id]));
   const addPack = async (lotId, quantity, discountPercent) =>
     (await api.ok("POST", `/api/events/${event.id}/packs`, { lotId, quantity, discountPercent })).pack.id;
@@ -78,22 +93,29 @@ const seed = async ({ api, sequelize }) => {
   const packVip = await addPack(lot.VIP, 2, 15);
 
   let buyers = 0;
-  const checkout = async (items, packs) =>
-    (await api.ok("POST", "/api/purchases/checkout", {
-      eventId: event.id, ...buyer(buyers++), items, ...(packs ? { packs } : {}),
+  let plates = 0;
+  // `cars` = vehículos de la compra, a nombre del comprador (patentes ficticias)
+  const checkout = async (items, packs, cars = 0) => {
+    const who = buyer(buyers++);
+    const parking = Array.from({ length: cars }, () => ({
+      lotId: lot.Estacionamiento, holderName: who.buyerName, plate: `DM${100 + plates++}OK`,
+    }));
+    return (await api.ok("POST", "/api/purchases/checkout", {
+      eventId: event.id, ...who, items, ...(packs ? { packs } : {}), ...(cars ? { parking } : {}),
     })).purchase;
+  };
   const notify = (purchase, status) =>
     api.ok("POST", "/api/purchases/webhook", { paymentGatewayId: purchase.paymentGatewayId, status });
   const paid = [];
-  const pay = async (items, packs) => {
-    const purchase = await checkout(items, packs);
+  const pay = async (items, packs, cars) => {
+    const purchase = await checkout(items, packs, cars);
     await notify(purchase, "approved");
     paid.push(purchase);
   };
   const item = (name, quantity) => ({ lotId: lot[name], quantity });
 
   // Primera tanda: sueltas, packs, VIP y un carrito
-  for (let i = 0; i < 14; i++) await pay([item("General 1", (i % 2) + 1)]);
+  for (let i = 0; i < 14; i++) await pay([item("General 1", (i % 2) + 1)], undefined, i % 3 === 0 ? 1 : 0);
   for (let i = 0; i < 3; i++) await pay([], [{ packId: packGeneral, count: 1 }]);
   for (let i = 0; i < 6; i++) await pay([item("VIP", (i % 2) + 1)]);
   await pay([item("General 1", 1), item("VIP", 2)]);
@@ -104,6 +126,9 @@ const seed = async ({ api, sequelize }) => {
   for (let i = 0; i < 4; i++) await pay([], [{ packId: packVip, count: 1 }]);
   for (let i = 0; i < 3; i++) await pay([item("General 2", 2), item("VIP", 1)]);
   for (let i = 0; i < 3; i++) await pay([item("General 2", 1)], [{ packId: packVip, count: 1 }]);
+
+  // Solo estacionamiento, sin entradas
+  for (let i = 0; i < 4; i++) await pay([], undefined, 1);
 
   // Devueltas: dos anuladas desde el panel y dos devueltas por la pasarela
   for (const index of [4, 30]) {
@@ -155,6 +180,16 @@ const seed = async ({ api, sequelize }) => {
     throw new Error(`Ingresos inesperados: ${admitted} de ${entering.length}`);
   }
 
+  // Dos vehículos ingresan al estacionamiento
+  const ParkingPass = require("../models/ParkingPass");
+  const cars = await ParkingPass.findAll({
+    where: { eventId: event.id, status: "valid" }, order: [["plate", "ASC"]], limit: 2,
+  });
+  await api.ok("POST", `/api/checkin/events/${event.id}/parking/sync`, {
+    deviceId: "demo-playa-1",
+    scans: cars.map((c) => ({ id: crypto.randomUUID(), code: c.code, scannedAt: new Date().toISOString() })),
+  });
+
   return { event, password, admitted };
 };
 
@@ -200,6 +235,7 @@ const main = async (logs) => {
     say(`  Páginas de pagas: ${Math.ceil(counts.completed / 20)}. Ingresos en puerta: ${admitted}`);
     say(`  Totalizadores: ${stats.rows?.length ?? 0} filas, ${differences.length ? `${differences.length} CON DIFERENCIAS` : "sin diferencias"}`);
     say(`Organizador: ${ORGANIZER_EMAIL}  clave: ${process.env.DEMO_ORGANIZER_PASSWORD ? "(la de DEMO_ORGANIZER_PASSWORD)" : password}`);
+    say(`Staff (misma clave): ${DEMO_STAFF.map((s) => `${s.email} [${s.access}]`).join(", ")}`);
     if (app.createdAdmin) say(`Admin creado: ${app.createdAdmin.email}  clave: ${app.createdAdmin.password}`);
     else say("Admin: el que ya tenía la base (no se cambió su clave).");
     say("Arrancá el servidor sobre esta base con DB_SYNC_ALTER=false y PURCHASE_HOLD_MINUTES=10080");

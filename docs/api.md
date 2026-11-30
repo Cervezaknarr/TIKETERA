@@ -3,6 +3,8 @@
 Contrato para el frontend. Cubre las rutas de «Compradores» (`/api/purchases/event/:eventId...`); el resto de la API
 no está documentado acá. Código: `backend/controllers/purchaseController.js` y `backend/routes/purchaseRoutes.js`.
 
+Estacionamiento (campos y rutas nuevas, también en estas lecturas): `docs/estacionamiento.md`.
+
 ## Permisos y errores comunes
 
 Todas piden `Authorization: Bearer <token>` y dejan pasar al **admin** o al **organizador de ese evento**. Las de
@@ -123,6 +125,20 @@ Orden: `createdAt` descendente y, a igualdad, `id` descendente. Una página pasa
 ## `GET /api/purchases/event/:eventId`
 
 Compatibilidad: igual que `POST /list` sin cuerpo (página 1, `all`, 20). **Ignora la query.**
+
+## `POST /api/purchases/event/:eventId/export` (filtrada, la que usan los paneles)
+
+Body `{ status?, q?, type? }`, con las mismas reglas que `/list`. Exporta **todas las páginas** de lo que muestra la
+lista. Va por POST para que el texto buscado no quede en la URL.
+
+- Mismo formato y columnas que la exportación completa.
+- `type: "tickets"` deja solo filas de entradas y `"parking"` solo de estacionamiento; sin `type`, las dos.
+- Incluye lo que todavía no se emitió: vehículos sin pagar (`Sin pagar`, sin código) y una fila `Sin emitir` por cada
+  compra con entradas que aún no tiene ninguna.
+- Nombre: `compradores-<título>[-pagadas|-pendientes|-rechazadas|-devueltas][-entradas|-estacionamiento][-busqueda].csv`.
+- Auditoría `PURCHASES_EXPORT`: filas, estado, tipo y si hubo búsqueda; nunca el texto buscado.
+
+`/list` acepta `type`: `all` (por defecto), `tickets` o `parking`.
 
 ## `GET /api/purchases/event/:eventId/export`
 

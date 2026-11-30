@@ -396,3 +396,24 @@ Reemplaza la forma de servir las estadísticas de la sección anterior. El contr
 - **Herramientas locales:** `npm run seed:demo -- --db <base de prueba>` carga una demo con 60 compras (solo bases locales con «demo», «prueba» o «test» en el nombre), ver `docs/demo-local.md`. Scripts de volumen y concurrencia en `docs/postgres-totalizadores.md`.
 - **Aprobaciones [SEGURIDAD] pendientes del usuario:** ES.02 y ES.03; PC.03, PC.04, PC.05, PC.06, PC.07, PC.08; PC.11 (scripts que crean usuarios de prueba, solo contra bases locales); PC.13 (revisión hecha y correcciones aplicadas; falta la aprobación).
 - **Estado:** sin commit, sin push, no desplegado en `prod`. Sin columnas nuevas en tablas existentes; `SalesTotals` es la única tabla nueva.
+
+### Estacionamiento (2026-11-30, rama `estacionamiento`, commiteado y subido a `origin/estacionamiento`, no desplegado) [SEGURIDAD: permisos de staff, nombre y patente] [MODELO]
+- **Qué es:** lotes de tipo estacionamiento que emiten `ParkingPass` (nunca `Ticket`). Detalle en `docs/estacionamiento.md`; plan EC-1 a EC-8 y tareas EC.00 a EC.14.
+- **Decisiones del usuario:** los $20.000 son el estacionamiento en puerta para quien no reservó, si hay lugar; lo define el organizador por evento y es solo un aviso. Se puede comprar sin entrada avisando que no la incluye; tope propio; **sin tandas**; nombre y apellido y patente obligatoria; tabla nueva.
+- **Supuestos sin confirmar:** QR contra el nombre y la patente no bloquea; un solo ingreso por QR; el comprador no corrige sus datos (lo hacen admin u organizador); sin cortesías ni packs; solo con señal; datos guardados igual que los de compradores (D-3).
+- **Verificado:** tests con SQLite y pasarela mock, y recorrido en Chromium headless. **No probado:** Postgres, concurrencia real, cámara en celular, envío real del email, Mercado Pago.
+- **Pendiente:** revisión independiente (EC.11), ensayo en Postgres (EC.12), aprobación [SEGURIDAD] y despliegue (EC.14).
+- **Despliegue:** necesita `DB_SYNC_ALTER=true`. Volver atrás con lotes de estacionamiento vendidos es riesgoso (el código viejo los vende como entradas). En local `datos-local/ticketera-demo.sqlite` no sirve para esta rama: usar una base nueva.
+- Compradores (ES.xx y PC.xx) quedó commiteado (e5a48a8, rama local `compradores-paginado`; subido como parte de `estacionamiento`); sus pendientes siguen abiertos.
+
+### Contador de vencimiento de los tokens de Mercado Pago (2026-11-30, rama `estacionamiento`, subido a `origin/estacionamiento`, no desplegado) [SEGURIDAD: cuentas de cobro] [MODELO]
+- En `/adminGt` > Pagos y `/organizadorGt` > Pagos cada cuenta muestra cuánto falta para que venza (aviso desde 30 días; el organizador lo ve también en «Mis eventos»).
+- Columna nueva `PaymentAccount.expiresOn` (fecha, opcional). Ruta `PUT /api/organizer/events/:eventId/payments/accounts/:id/expiry`, auditada (`PAYMENT_ACCOUNT_EXPIRY`).
+- **Límite:** en la documentación consultada, Mercado Pago no publica vencimiento para los Access Token de producción del panel ni una consulta para saberlo; los de OAuth duran 180 días. Sin fecha cargada el contador es una **estimación** (180 días desde que se cargó la cuenta) y así se muestra.
+- No frena ventas ni avisa por email. Se ve al abrir el panel.
+- Local: la base `datos-local/ticketera-estacionamiento-demo.sqlite` recibió la columna a mano (copia previa `.bak-antes-vencimiento`) y dos cuentas ficticias.
+
+### Compradores: estacionamiento separado y CSV por filtro (2026-11-30, rama `estacionamiento`, subido a `origin/estacionamiento`) [SEGURIDAD: datos de compradores]
+- La lista muestra «Entradas» y «Estacionamiento» en columnas separadas; en eventos con estacionamiento hay un filtro «Mostrar».
+- **Cambio de comportamiento pedido por el usuario:** «Exportar CSV» baja lo filtrado (estado, tipo y búsqueda, todas las páginas), no todo el evento. Al abrir el estado es «Pagadas»: para la lista completa de respaldo en puerta hay que elegir «Todas».
+- `POST /api/purchases/event/:eventId/export` nuevo; el `GET` completo sigue igual pero los paneles ya no lo usan.

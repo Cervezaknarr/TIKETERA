@@ -6,8 +6,13 @@
 - Lotes VIP y General 1 a la vez; General 2 y General 3 encadenados. General 1 queda agotado, General 2 a la venta y
   General 3 cerrado.
 - Dos packs (General 1 x4 al 10% y VIP x2 al 15%).
-- 60 compras: 48 pagas (2 son cortesías; 3 páginas), 5 pendientes, 3 rechazadas o vencidas y 4 devueltas.
-- 27 ingresos en puerta, además de escaneos rechazados (repetido, código inexistente y entrada anulada).
+- Un lote de estacionamiento (30 lugares, $15.000) y $20.000 como precio en puerta.
+- 64 compras: 52 pagas (2 son cortesías; 3 páginas), 5 pendientes, 3 rechazadas o vencidas y 4 devueltas. Algunas
+  incluyen estacionamiento y 4 son solo de estacionamiento.
+- 27 ingresos en puerta, además de escaneos rechazados (repetido, código inexistente y entrada anulada), y 2 vehículos
+  ingresados.
+- Staff: `puerta.demo@local.test` (puerta), `playa.demo@local.test` (estacionamiento) y `ambos.demo@local.test`
+  (las dos). Usan la misma clave que el organizador.
 
 Carga todo por la API de la aplicación, que levanta dentro del mismo proceso: no necesita un servidor corriendo y no
 cambia sus límites por IP ni ningún valor por defecto.
@@ -16,6 +21,9 @@ cambia sus límites por IP ni ningún valor por defecto.
 
 Con `alter` (el valor por defecto de la aplicación), arrancar sobre una base SQLite con datos **vacía las compras, sus
 líneas y las entradas**. El script nunca usa `alter`. Al arrancar el servidor, la variable tiene que ir en `false`.
+
+**Base creada antes del estacionamiento:** no sirve para esta versión (faltan columnas, y con `alter` SQLite borra
+las compras). Usar la opción A.
 
 ## Opción A: base nueva
 

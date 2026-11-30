@@ -4,6 +4,8 @@ Los modelos de Sequelize (`backend/models/`) son la fuente de verdad. No hay mig
 aplica con `sequelize.sync()` al arrancar. Este documento cubre la parte de ventas y el cambio PC.02 (diseño completo
 en `PLAN.md` > «Compradores» paginado y totalizadores guardados, versión 2, P-2 y P-6).
 
+Tablas y columnas del estacionamiento: `docs/estacionamiento.md`.
+
 ## Relaciones de ventas
 
 ```

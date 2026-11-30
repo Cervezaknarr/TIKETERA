@@ -42,11 +42,13 @@ const Purchase = sequelize.define("Purchase", {
     type: DataTypes.STRING,
     allowNull: false,
   },
+  // Cantidad de entradas (personas). 0 si la compra es solo de estacionamiento: esos se
+  // cuentan por sus líneas y sus ParkingPass
   quantity: {
     type: DataTypes.INTEGER,
     allowNull: false,
     validate: {
-      min: 1,
+      min: 0,
     },
   },
   totalPrice: {

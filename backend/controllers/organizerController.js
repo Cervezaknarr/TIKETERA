@@ -6,9 +6,13 @@ const User = require("../models/User");
 const StaffEvent = require("../models/StaffEvent");
 const {
   assignmentsByUser,
+  accessByEvent,
   parseEventIds,
+  parseEventAccess,
   setAssignments,
 } = require("../utils/staffEvents");
+const { parseDoorPrice } = require("../utils/parking");
+const { tokenExpiry, parseExpiresOn } = require("../utils/paymentAccounts");
 const { withLots } = require("../utils/lots");
 const { present } = require("./paymentAccountController");
 const { MIN_PASSWORD_LENGTH } = require("./userController");
@@ -29,11 +33,13 @@ const serverError = (res, error, message) => {
 };
 
 // `eventIds`: eventos del staff que quien consulta administra (no se filtran los ajenos)
-const presentStaff = (user, eventIds) => ({
+const presentStaff = (user, eventIds, access = {}) => ({
   id: user.id,
   name: user.name,
   email: user.email,
   eventIds,
+  // Solo de los eventos que se muestran
+  eventAccess: Object.fromEntries(eventIds.map((id) => [id, access[id] || "door"])),
   createdAt: user.createdAt,
 });
 
@@ -55,9 +61,24 @@ const getMyEvents = async (req, res) => {
     const where = req.user.role === "admin" ? {} : { organizerId: req.user.id };
     const events = await Event.findAll({ where, order: [["date", "DESC"]] });
     const result = await withLots(events);
+    // Vencimiento del token de la cuenta activa de cada evento, para el contador del panel
+    const activeIds = events.map((e) => e.paymentAccountId).filter(Boolean);
+    const active = new Map(
+      (activeIds.length ? await PaymentAccount.findAll({ where: { id: activeIds } }) : []).map(
+        (account) => [account.id, account]
+      )
+    );
     res.json({
       success: true,
-      events: result.map((e, i) => ({ ...e, salesPaused: events[i].salesPaused, hasPaymentAccount: Boolean(events[i].paymentAccountId) })),
+      events: result.map((e, i) => {
+        const account = active.get(events[i].paymentAccountId);
+        return {
+          ...e,
+          salesPaused: events[i].salesPaused,
+          hasPaymentAccount: Boolean(events[i].paymentAccountId),
+          tokenExpiry: account ? tokenExpiry(account) : null,
+        };
+      }),
     });
   } catch (error) {
     serverError(res, error, "Error al obtener los eventos");
@@ -99,10 +120,11 @@ const getStaff = async (req, res) => {
       order: [["name", "ASC"]],
     });
     const assigned = await assignmentsByUser(users.map((u) => u.id));
+    const access = await accessByEvent(users.map((u) => u.id));
     const managed = await managedIds(req.user);
     res.json({
       success: true,
-      users: users.map((u) => presentStaff(u, onlyManaged(assigned[u.id] || [], managed))),
+      users: users.map((u) => presentStaff(u, onlyManaged(assigned[u.id] || [], managed), access[u.id])),
     });
   } catch (error) {
     serverError(res, error, "Error al obtener el staff");
@@ -113,7 +135,7 @@ const getStaff = async (req, res) => {
  * @desc    Crear un staff para el evento. Con `eventIds` también queda asignado a otros
  *          eventos del organizador (el staff se repite entre sus eventos)
  * @route   POST /api/organizer/events/:eventId/staff
- * @body    { name, email, password, eventIds? }
+ * @body    { name, email, password, eventIds?, eventAccess? }
  */
 const createStaff = async (req, res) => {
   try {
@@ -137,6 +159,11 @@ const createStaff = async (req, res) => {
     if (parsed.error) {
       return res.status(parsed.forbidden ? 403 : 400).json({ success: false, message: parsed.error });
     }
+    // Los accesos solo pueden ser de los eventos ya validados (los del organizador)
+    const parsedAccess = parseEventAccess(req.body.eventAccess, parsed.ids);
+    if (parsedAccess.error) {
+      return res.status(400).json({ success: false, message: parsedAccess.error });
+    }
 
     const user = await User.create({
       name: String(name).trim(),
@@ -144,15 +171,20 @@ const createStaff = async (req, res) => {
       password,
       role: "staff",
     });
-    await setAssignments(user.id, parsed.ids);
+    await setAssignments(user.id, parsed.ids, parsedAccess.access);
     await audit(req, {
       action: "STAFF_CREATE",
       entityType: "User",
       entityId: user.id,
       eventId: req.managedEvent.id,
-      details: { role: "staff", eventIds: parsed.ids },
+      details: {
+        role: "staff",
+        eventIds: parsed.ids,
+        ...(Object.keys(parsedAccess.access).length ? { eventAccess: parsedAccess.access } : {}),
+      },
     });
-    res.status(201).json({ success: true, user: presentStaff(user, parsed.ids) });
+    const access = (await accessByEvent([user.id]))[user.id];
+    res.status(201).json({ success: true, user: presentStaff(user, parsed.ids, access) });
   } catch (error) {
     if (error instanceof UniqueConstraintError) {
       return res.status(400).json({ success: false, message: "Ya existe un usuario con ese email" });
@@ -167,7 +199,8 @@ const createStaff = async (req, res) => {
 /**
  * @desc    Cambiar nombre, contraseña o eventos de un staff del evento
  * @route   PUT /api/organizer/events/:eventId/staff/:id
- * @body    { name?, password?, eventIds? }  eventIds = eventos del organizador donde trabaja
+ * @body    { name?, password?, eventIds?, eventAccess? }  eventIds = eventos del organizador
+ *          donde trabaja; eventAccess = qué controla en cada uno
  */
 const updateStaff = async (req, res) => {
   try {
@@ -192,7 +225,16 @@ const updateStaff = async (req, res) => {
       }
       eventIds = parsed.ids;
     }
+    const parsedAccess = parseEventAccess(req.body.eventAccess, eventIds);
+    if (parsedAccess.error) {
+      return res.status(400).json({ success: false, message: parsedAccess.error });
+    }
+    const before = (await accessByEvent([user.id]))[user.id] || {};
     const details = {};
+    const accessChanged = Object.entries(parsedAccess.access).filter(
+      ([id, value]) => (before[id] || "door") !== value
+    );
+    if (accessChanged.length) details.eventAccess = Object.fromEntries(accessChanged);
     if (name && String(name).trim() !== user.name) details.name = { from: user.name, to: String(name).trim() };
     if (password) details.passwordChanged = true;
     if (req.body.eventIds !== undefined) {
@@ -202,7 +244,9 @@ const updateStaff = async (req, res) => {
     if (name) user.name = String(name).trim();
     if (password) user.password = password; // Se hashea en el hook beforeUpdate
     await user.save();
-    if (req.body.eventIds !== undefined) await setAssignments(user.id, eventIds);
+    if (req.body.eventIds !== undefined || accessChanged.length) {
+      await setAssignments(user.id, eventIds, parsedAccess.access);
+    }
     await audit(req, {
       action: "STAFF_UPDATE",
       entityType: "User",
@@ -210,7 +254,8 @@ const updateStaff = async (req, res) => {
       eventId: req.managedEvent.id,
       details,
     });
-    res.json({ success: true, user: presentStaff(user, eventIds) });
+    const access = (await accessByEvent([user.id]))[user.id];
+    res.json({ success: true, user: presentStaff(user, eventIds, access) });
   } catch (error) {
     serverError(res, error, "Error al modificar el staff");
   }
@@ -239,6 +284,38 @@ const deleteStaff = async (req, res) => {
     res.json({ success: true, message: left ? "Staff quitado del evento" : "Staff eliminado" });
   } catch (error) {
     serverError(res, error, "Error al eliminar el staff");
+  }
+};
+
+// ---------- Estacionamiento ----------
+
+/**
+ * @desc    Precio del estacionamiento en puerta del evento (solo informativo, no se cobra)
+ * @route   PUT /api/organizer/events/:eventId/parking-price
+ * @body    { parkingDoorPrice: number | null }
+ */
+const setParkingDoorPrice = async (req, res) => {
+  try {
+    const parsed = parseDoorPrice((req.body || {}).parkingDoorPrice);
+    if (parsed.error || parsed.parkingDoorPrice === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: parsed.error || "Indicá el precio en puerta, o dejalo vacío para no mostrarlo",
+      });
+    }
+    const event = req.managedEvent;
+    const from = event.parkingDoorPrice == null ? null : Number(event.parkingDoorPrice);
+    await event.update({ parkingDoorPrice: parsed.parkingDoorPrice });
+    await audit(req, {
+      action: "EVENT_PARKING_PRICE",
+      entityType: "Event",
+      entityId: event.id,
+      eventId: event.id,
+      details: { parkingDoorPrice: { from, to: parsed.parkingDoorPrice } },
+    });
+    res.json({ success: true, parkingDoorPrice: parsed.parkingDoorPrice });
+  } catch (error) {
+    serverError(res, error, "Error al guardar el precio en puerta");
   }
 };
 
@@ -334,6 +411,43 @@ const activateAccount = async (req, res) => {
 };
 
 /**
+ * @desc    Cargar o quitar la fecha de vencimiento del token de una cuenta del evento
+ * @route   PUT /api/organizer/events/:eventId/payments/accounts/:id/expiry
+ * @body    { expiresOn: "YYYY-MM-DD" | null }  null = volver a la estimación
+ */
+const setAccountExpiry = async (req, res) => {
+  try {
+    const parsed = parseExpiresOn((req.body || {}).expiresOn);
+    if (parsed.error || parsed.expiresOn === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: parsed.error || "Indicá la fecha de vencimiento, o dejala vacía",
+      });
+    }
+    const event = req.managedEvent;
+    const account = await PaymentAccount.findOne({ where: { id: req.params.id, eventId: event.id } });
+    if (!account) return res.status(404).json({ success: false, message: "Cuenta no encontrada" });
+
+    const from = account.expiresOn || null;
+    await sequelize.transaction(async (transaction) => {
+      await account.update({ expiresOn: parsed.expiresOn }, { transaction });
+      await audit(req, {
+        action: "PAYMENT_ACCOUNT_EXPIRY",
+        entityType: "PaymentAccount",
+        entityId: account.id,
+        eventId: event.id,
+        details: { expiresOn: { from, to: parsed.expiresOn } },
+        transaction,
+        strict: true,
+      });
+    });
+    res.json({ success: true, account: present(account) });
+  } catch (error) {
+    serverError(res, error, "Error al guardar el vencimiento");
+  }
+};
+
+/**
  * @desc    Borrar una cuenta del evento que no es la activa ni cobró ninguna compra
  * @route   DELETE /api/organizer/events/:eventId/payments/accounts/:id
  */
@@ -372,6 +486,8 @@ const deleteAccount = async (req, res) => {
 };
 
 module.exports = {
+  setAccountExpiry,
+  setParkingDoorPrice,
   getMyEvents,
   getStaff,
   createStaff,

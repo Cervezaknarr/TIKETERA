@@ -8,9 +8,11 @@ const {
   getEventSalesTotals,
   listEventPurchases,
   exportEventPurchases,
+  exportFilteredPurchases,
   getPurchaseTickets,
   resendPurchaseEmail,
   voidPurchaseFromPanel,
+  updateParkingPass,
 } = require("../controllers/purchaseController");
 const { protect, eventManager } = require("../middleware/authMiddleware");
 const { webhookLimiter, ticketLinkLimiter } = require("../middleware/rateLimit");
@@ -32,6 +34,8 @@ router.get("/event/:eventId", noStore, protect, eventManager, getEventPurchases)
 router.get("/event/:eventId/stats", noStore, protect, eventManager, getEventSalesTotals);
 router.post("/event/:eventId/list", noStore, protect, eventManager, listEventPurchases);
 router.get("/event/:eventId/export", noStore, protect, eventManager, exportEventPurchases);
+router.post("/event/:eventId/export", noStore, protect, eventManager, exportFilteredPurchases);
+router.put("/event/:eventId/parking/:passId", noStore, protect, eventManager, updateParkingPass);
 router.post("/event/:eventId/:purchaseId/resend", protect, eventManager, resendPurchaseEmail);
 router.post("/event/:eventId/:purchaseId/void", protect, eventManager, voidPurchaseFromPanel);
 

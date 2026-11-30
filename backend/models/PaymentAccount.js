@@ -24,6 +24,12 @@ const PaymentAccount = sequelize.define("PaymentAccount", {
     type: DataTypes.STRING(8),
     allowNull: false,
   },
+  // Vencimiento del access token cargado a mano ("YYYY-MM-DD"). null = se estima (ver
+  // utils/paymentAccounts.js). Solo informa: no cambia el cobro
+  expiresOn: {
+    type: DataTypes.DATEONLY,
+    allowNull: true,
+  },
   // Cuenta general de la plataforma: la activa es la que cobra los eventos sin
   // cuenta propia. En las cuentas de un evento no se usa (ver Event.paymentAccountId)
   active: {

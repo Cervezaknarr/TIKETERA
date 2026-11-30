@@ -9,6 +9,7 @@ const jwt = require("jsonwebtoken");
 
 const Purchase = require("../models/Purchase");
 const PurchaseItem = require("../models/PurchaseItem");
+const ParkingPass = require("../models/ParkingPass");
 const Ticket = require("../models/Ticket");
 const User = require("../models/User");
 const { parseListBody, buyersWhere, escapeLike } = require("../utils/buyersQuery");
@@ -173,8 +174,9 @@ test("cada compra tiene la misma forma que antes, con líneas y entradas complet
       { model: Ticket, attributes: ["code", "status", "holderName", "usedAt", "lotId", "lotName"] },
       {
         model: PurchaseItem, as: "items",
-        attributes: ["lotId", "lotName", "unitPrice", "quantity", "packSize", "discountPercent"],
+        attributes: ["lotId", "lotName", "unitPrice", "quantity", "packSize", "discountPercent", "kind"],
       },
+      { model: ParkingPass, as: "parkingPasses" },
     ],
     order: [["createdAt", "DESC"], [Ticket, "code", "ASC"]],
   });
@@ -375,8 +377,8 @@ test("/stats: filas guardadas, lotes y packs con los campos del contrato", async
   assert.ok(Date.parse(body.generatedAt) >= started - 1000);
   assert.equal(new Date(body.generatedAt).toISOString(), body.generatedAt);
   assert.deepEqual(body.lots, [
-    { id: general.id, name: "General", position: 0, quantity: 100, ticketsAvailable: 98, locked: false },
-    { id: next.id, name: "Después", position: 1, quantity: 5, ticketsAvailable: 5, locked: true },
+    { id: general.id, name: "General", position: 0, quantity: 100, ticketsAvailable: 98, locked: false, kind: "ticket" },
+    { id: next.id, name: "Después", position: 1, quantity: 5, ticketsAvailable: 5, locked: true, kind: "ticket" },
   ]);
   assert.deepEqual(body.packs, [{ lotId: general.id, quantity: 2, discountPercent: 12.5 }]);
   for (const row of body.rows) {
@@ -436,7 +438,8 @@ test("las consultas de /stats y /list no crecen con las compras; /stats no toca 
   const a = await measure(small);
   const b = await measure(big);
   const counts = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.sql.length]));
-  assert.deepEqual(counts(a), { stats: 3, list: 3, search: 3, empty: 2 });
+  // La lista suma una consulta fija para los estacionamientos de la página
+  assert.deepEqual(counts(a), { stats: 3, list: 4, search: 4, empty: 2 });
   assert.deepEqual(counts(b), counts(a));
   assert.equal(b.list.body.purchases.length, 20);
 

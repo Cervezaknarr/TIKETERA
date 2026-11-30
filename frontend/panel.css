@@ -50,20 +50,37 @@ body.panel header nav .ghost-link:active { transform:scale(.97); }
 body.panel header nav button:focus-visible,
 body.panel header nav .ghost-link:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
-/* Listado de eventos del admin: foto cuadrada chica a la izquierda de cada tarjeta */
-body.panel .ev-admin { display:flex; flex-wrap:wrap; gap:14px; align-items:flex-start; min-width:0; }
+/* Listado de eventos del admin. Cada tarjeta es una columna: cabecera (foto, título y estado),
+   fecha y lugar, contadores, lotes en venta, acciones y link. El ancho mínimo evita que los lotes se
+   aprieten y min(100%, …) que la tarjeta se salga en celulares */
+body.panel .ev-grid { grid-template-columns:repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap:16px; align-items:stretch; }
+body.panel .ev-admin { display:flex; flex-direction:column; gap:14px; box-sizing:border-box; min-width:0; padding:18px; border-radius:18px; }
+body.panel .ev-head { display:flex; align-items:center; gap:14px; }
 body.panel .ev-admin-body { flex:1; min-width:0; }
-body.panel .ev-admin-body .muted { overflow-wrap:anywhere; word-break:break-word; }
-body.panel .ev-admin-body .muted a { overflow-wrap:anywhere; word-break:break-all; }
-body.panel .ev-admin { box-sizing:border-box; padding:16px; }
-body.panel .ev-admin-body h3 { margin:0 0 8px; font-size:19px; font-weight:700; letter-spacing:-.01em; color:var(--text); overflow-wrap:anywhere; }
-body.panel .ev-meta { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; overflow-wrap:anywhere; }
+body.panel .ev-admin-body h3 { margin:0 0 6px; font-size:20px; font-weight:700; letter-spacing:-.01em; line-height:1.2; color:var(--text); overflow-wrap:anywhere; }
+body.panel .ev-flags { display:flex; flex-wrap:wrap; gap:6px; }
+body.panel .ev-flags .tag { margin:0; }
+body.panel .ev-meta { display:flex; flex-direction:column; align-items:center; gap:4px; text-align:center; overflow-wrap:anywhere; }
 body.panel .ev-date { font-size:15px; font-weight:700; color:var(--accent); }
 body.panel .ev-place { font-size:15px; font-weight:600; color:var(--text); }
-body.panel .ev-link { flex:0 0 100%; min-width:0; display:flex; justify-content:center; margin:0; }
-body.panel .ev-link a { display:inline-block; max-width:100%; box-sizing:border-box; padding:7px 14px; border:1px solid var(--accent); border-radius:12px; text-align:center; font-size:13px; font-weight:600; color:var(--accent); text-decoration:none; overflow-wrap:anywhere; word-break:break-all; }
+body.panel .ev-counts { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:8px; }
+body.panel .ev-counts div { display:flex; flex-direction:column; align-items:center; min-width:0; padding:10px 4px; border-radius:12px; background:var(--bg); }
+body.panel .ev-counts b { font-size:22px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; }
+body.panel .ev-counts span { font-size:12px; color:var(--muted); }
+body.panel .ev-lotlist { list-style:none; margin:0; padding:0; border-top:1px solid var(--border); }
+body.panel .ev-lotrow { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--border); }
+body.panel .ev-lotinfo { display:flex; flex-direction:column; gap:2px; min-width:0; overflow-wrap:anywhere; }
+body.panel .ev-lotinfo b { font-size:15px; }
+body.panel .ev-lotinfo .muted { font-size:13px; font-variant-numeric:tabular-nums; }
+body.panel .ev-lottags { display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex:none; max-width:45%; text-align:right; }
+body.panel .ev-lottags .tag { margin:0; }
+body.panel .ev-nosale { margin:0; text-align:center; }
+/* Acciones y link al pie: quedan alineados entre tarjetas de distinta altura */
+body.panel .ev-actions { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin-top:auto; }
+body.panel .ev-actions button { padding-left:6px; padding-right:6px; }
+body.panel .ev-link { min-width:0; display:flex; margin:0; }
+body.panel .ev-link a { flex:1; min-width:0; padding:8px 12px; border:1px solid var(--accent); border-radius:12px; text-align:center; font-size:13px; font-weight:600; color:var(--accent); text-decoration:none; overflow-wrap:anywhere; }
 body.panel .ev-link a:hover { text-decoration:underline; text-underline-offset:2px; }
-body.panel .ev-actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0; }
 body.panel .ev-thumb { flex:none; width:84px; height:84px; border-radius:14px; object-fit:cover; background:var(--bg); border:1px solid var(--border); }
 body.panel .ev-thumb-date { display:flex; flex-direction:column; align-items:center; justify-content:center; line-height:1; color:var(--text); }
 body.panel .ev-thumb-date b { font-size:28px; font-weight:700; letter-spacing:-.02em; }
@@ -85,7 +102,11 @@ body.panel .site-foot b { font-weight:600; color:var(--text); }
   body.panel header nav { width:100%; }
   body.panel .ev-thumb { width:64px; height:64px; border-radius:12px; }
   body.panel .ev-thumb-date b { font-size:22px; }
-  body.panel .ev-admin { gap:10px; padding:12px; }
+  body.panel .ev-admin { gap:12px; padding:14px; }
+  body.panel .ev-counts b { font-size:19px; }
+  /* En celular los tres botones no entran en una fila */
+  body.panel .ev-actions { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  body.panel .ev-actions button:first-child { grid-column:1 / -1; }
   body.panel .ev-admin-body h3 { font-size:17px; }
 }
 
@@ -188,4 +209,14 @@ body.panel .bl-pager :focus-visible, body.panel .bl-update :focus-visible { outl
   body.panel .bl-table .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; white-space:normal; }
   body.panel .bl-table .actions br { display:none; }
   body.panel .bl-table .actions a, body.panel .bl-table .actions button { display:inline-flex; align-items:center; min-height:44px; margin:0; }
+}
+
+/* Compradores con estacionamiento en columna aparte (se agrega sobre el diseño PC.01) */
+body.panel .bl-table .actions { white-space:normal; min-width:170px; } /* «Anular» no queda cortado */
+body.panel main:has(.bl-split) { max-width:1180px; }
+body.panel .bl-split th, body.panel .bl-split td { padding-left:8px; padding-right:8px; }
+body.panel .bl-split .bl-parking .tag { margin:0 0 2px; }
+@media (max-width:560px) {
+  body.panel .bl-table td.bl-empty { display:none; }
+  body.panel .bl-table .actions { min-width:0; }
 }

@@ -21,6 +21,16 @@ const { audit } = require("../utils/audit");
 const { recordPurchaseTransition, readEventTotals } = require("../utils/salesTotals");
 const { parseListBody, buyersWhere } = require("../utils/buyersQuery");
 const buyersCsv = require("../utils/buyersCsv");
+const ParkingPass = require("../models/ParkingPass");
+const {
+  isParking,
+  maxParkingPerPurchase,
+  parseVehicles,
+  parseHolderName,
+  normalizePlate,
+  NAME_ERROR,
+  PLATE_ERROR,
+} = require("../utils/parking");
 
 // Formato básico de email (algo@dominio.tld, sin espacios); la validación real es que llegue el mail
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -39,7 +49,12 @@ const sendPurchaseEmail = async (purchaseId) => {
     where: { purchaseId },
     order: [["createdAt", "ASC"], ["code", "ASC"]],
   });
-  return sendTicketsEmail({ purchase, event: purchase.Event, tickets });
+  // Solo los estacionamientos pagos: los pendientes no son un comprobante
+  const passes = await ParkingPass.findAll({
+    where: { purchaseId, status: ["valid", "used"] },
+    order: [["createdAt", "ASC"], ["code", "ASC"]],
+  });
+  return sendTicketsEmail({ purchase, event: purchase.Event, tickets, passes });
 };
 
 /**
@@ -48,8 +63,8 @@ const sendPurchaseEmail = async (purchaseId) => {
  * rechaza. Las que ya entraron no se tocan. Va dentro de una transacción, con la compra
  * bloqueada. El update es condicional: si alguien escanea a la vez, o la entrada se
  * anula o ya entró, nunca las dos. Registra la transición en los totalizadores (una sola
- * vez, acá): quien la llama no tiene que hacerlo
- * @returns {Promise<{ voided: number, used: number }>}
+ * vez, acá): quien la llama no tiene que hacerlo. Los estacionamientos siguen la misma regla
+ * @returns {Promise<{ voided: number, used: number, parkingVoided: number, parkingUsed: number }>}
  */
 const voidPurchase = async (purchase, transaction) => {
   const previous = purchase.status;
@@ -60,9 +75,23 @@ const voidPurchase = async (purchase, transaction) => {
     { where: { purchaseId: purchase.id, status: "valid" }, transaction }
   );
   const used = await Ticket.count({ where: { purchaseId: purchase.id, status: "used" }, transaction });
+  const [parkingVoided] = await ParkingPass.update(
+    { status: "void" },
+    { where: { purchaseId: purchase.id, status: ["valid", "pending"] }, transaction }
+  );
+  const parkingUsed = await ParkingPass.count({
+    where: { purchaseId: purchase.id, status: "used" },
+    transaction,
+  });
   await recordPurchaseTransition(purchase, previous, "refunded", transaction);
-  return { voided, used };
+  return { voided, used, parkingVoided, parkingUsed };
 };
+
+// Los datos de estacionamiento van a la auditoría solo si la compra tenía alguno
+const parkingDetails = ({ parkingVoided, parkingUsed }) =>
+  parkingVoided || parkingUsed
+    ? { parkingVoided, parkingAlreadyUsed: parkingUsed }
+    : {};
 
 // Reenvíos recientes por compra: evita que un clic repetido llene la bandeja del comprador
 const RESEND_COOLDOWN_MS = 30 * 1000;
@@ -104,6 +133,7 @@ const voidPurchaseFromPanel = async (req, res) => {
           status: { from: "completed", to: "refunded" },
           ticketsVoided: voidResult.voided,
           ticketsAlreadyUsed: voidResult.used,
+          ...parkingDetails(voidResult),
           reason: scrubFreeText(reason), // sin emails ni números largos (DNI, teléfonos)
         },
         transaction,
@@ -125,7 +155,9 @@ const voidPurchaseFromPanel = async (req, res) => {
       success: true,
       message:
         `Compra anulada: ${result.voided} entrada(s) dejaron de ser válidas` +
+        (result.parkingVoided ? ` y ${result.parkingVoided} estacionamiento(s) anulado(s)` : "") +
         (result.used ? `. ${result.used} ya habían entrado y no se pueden anular` : "") +
+        (result.parkingUsed ? `. ${result.parkingUsed} vehículo(s) ya habían ingresado` : "") +
         ". Esto no devuelve el dinero: hacelo desde tu cuenta de pagos",
     });
   } catch (error) {
@@ -208,7 +240,8 @@ const itemsSummary = (items) => {
  * @route   POST /api/purchases/checkout
  * @access  Public
  * @body    { eventId, buyerName, buyerEmail, items: [{ lotId, quantity }],
- *            packs: [{ packId, count }] }
+ *            packs: [{ packId, count }], parking: [{ lotId, holderName, plate }] }
+ *          parking = un elemento por vehículo, con su propio tope (MAX_PARKING_PER_PURCHASE)
  *          items = entradas sueltas; packs = paquetes con descuento (count paquetes de
  *          packId, cada uno con las entradas y el % de la promo). Se pueden combinar.
  *          El formato anterior { lotId, quantity } sigue funcionando
@@ -225,15 +258,19 @@ const createCheckoutSession = async (req, res) => {
 
     const { eventId, buyerEmail, buyerName } = req.body;
     const requestedPacks = req.body.packs === undefined ? [] : req.body.packs;
+    const requestedParking = req.body.parking === undefined ? [] : req.body.parking;
     const requested = req.body.items === undefined
-      ? requestedPacks.length ? [] : [{ lotId: req.body.lotId, quantity: req.body.quantity }]
+      ? requestedPacks.length || (Array.isArray(requestedParking) && requestedParking.length)
+        ? []
+        : [{ lotId: req.body.lotId, quantity: req.body.quantity }]
       : req.body.items;
 
     // Verificar campos obligatorios
     const invalidItems =
       !Array.isArray(requested) ||
       !Array.isArray(requestedPacks) ||
-      requested.length + requestedPacks.length < 1 ||
+      !Array.isArray(requestedParking) ||
+      requested.length + requestedPacks.length + requestedParking.length < 1 ||
       requested.length > 20 ||
       requestedPacks.length > 20 ||
       requested.some((i) => !i || !Number.isInteger(i.quantity) || i.quantity < 1) ||
@@ -257,6 +294,19 @@ const createCheckoutSession = async (req, res) => {
         success: false,
         message: "El nombre es demasiado largo (máximo 100 caracteres)",
       });
+    }
+
+    // Estacionamiento: tope propio, no cuenta para el de entradas
+    const maxParking = maxParkingPerPurchase();
+    if (requestedParking.length > maxParking) {
+      return res.status(400).json({
+        success: false,
+        message: `Podés reservar hasta ${maxParking} estacionamientos por compra`,
+      });
+    }
+    const parsedParking = parseVehicles(requestedParking);
+    if (parsedParking.error) {
+      return res.status(400).json({ success: false, message: parsedParking.error });
     }
 
     // Buscar el evento
@@ -308,9 +358,18 @@ const createCheckoutSession = async (req, res) => {
     // Cada lote tiene que ser del evento. Si el evento tiene uno solo, no hace
     // falta indicarlo. Un mismo lote repetido se suma
     const lots = await Lot.findAll({ where: { eventId } });
+    const ticketLots = lots.filter((l) => !isParking(l));
     const wanted = new Map();
     for (const { lotId, quantity } of requested) {
-      const lot = lotId ? lots.find((l) => l.id === lotId) : lots.length === 1 ? lots[0] : null;
+      const lot = lotId
+        ? lots.find((l) => l.id === lotId)
+        : ticketLots.length === 1 ? ticketLots[0] : null;
+      if (lot && isParking(lot)) {
+        return res.status(400).json({
+          success: false,
+          message: "Para reservar estacionamiento hay que cargar el nombre y la patente",
+        });
+      }
       if (!lot) {
         return res.status(400).json({
           success: false,
@@ -332,7 +391,7 @@ const createCheckoutSession = async (req, res) => {
       for (const [packId, count] of counts) {
         const pack = packs.find((p) => p.id === packId);
         const lot = pack && lots.find((l) => l.id === pack.lotId);
-        if (!pack || !lot) {
+        if (!pack || !lot || isParking(lot)) {
           return res.status(400).json({
             success: false,
             message: "El paquete ya no está disponible. Actualizá la página y elegí de nuevo",
@@ -341,6 +400,7 @@ const createCheckoutSession = async (req, res) => {
         lines.push({ lot, quantity: pack.quantity * count, pack });
       }
     }
+    // Solo entradas: es la cantidad que se guarda en la compra y la que tiene tope
     const totalQuantity = lines.reduce((sum, l) => sum + l.quantity, 0);
     if (totalQuantity > maxPerPurchase) {
       return res.status(400).json({
@@ -348,6 +408,19 @@ const createCheckoutSession = async (req, res) => {
         message: `Podés comprar hasta ${maxPerPurchase} entradas por compra`,
       });
     }
+    // Estacionamiento: una línea por lote, con los vehículos pedidos
+    const parkingByLot = new Map();
+    for (const { lotId } of parsedParking.vehicles) {
+      const lot = lots.find((l) => l.id === lotId);
+      if (!lot || !isParking(lot)) {
+        return res.status(400).json({
+          success: false,
+          message: "El estacionamiento no pertenece a este evento. Actualizá la página y elegí de nuevo",
+        });
+      }
+      parkingByLot.set(lot.id, { lot, quantity: (parkingByLot.get(lot.id)?.quantity || 0) + 1 });
+    }
+    for (const { lot, quantity } of parkingByLot.values()) lines.push({ lot, quantity, pack: null });
     // Entradas por lote (sueltas + paquetes), para el cupo y los topes
     const quantityByLot = new Map();
     for (const { lot, quantity } of lines) {
@@ -407,7 +480,10 @@ const createCheckoutSession = async (req, res) => {
       for (const lotId of lotsToLock) {
         const lot = locked.get(lotId);
         const quantity = quantityByLot.get(lotId);
-        const pendingCap = Math.max(Math.floor((lot.quantity * percent) / 100), maxPerPurchase);
+        const pendingCap = Math.max(
+          Math.floor((lot.quantity * percent) / 100),
+          isParking(lot) ? maxParking : maxPerPurchase
+        );
         // Si ya no queda cupo, el mensaje correcto es el de agotado, no este
         if (
           lot.ticketsAvailable >= quantity &&
@@ -430,6 +506,7 @@ const createCheckoutSession = async (req, res) => {
           quantity,
           packSize: pack ? pack.quantity : null,
           discountPercent: pack ? Number(pack.discountPercent) : null,
+          kind: current.kind,
         };
       });
       const failed = await reserveItems(items, transaction);
@@ -456,6 +533,19 @@ const createCheckoutSession = async (req, res) => {
         items.map((item) => ({ ...item, purchaseId: purchase.id })),
         { transaction }
       );
+      // Los datos de cada vehículo se guardan ya, en "pending": el pago los activa
+      if (parsedParking.vehicles.length) {
+        await ParkingPass.bulkCreate(
+          parsedParking.vehicles.map((vehicle) => ({
+            ...vehicle,
+            eventId,
+            purchaseId: purchase.id,
+            lotName: locked.get(vehicle.lotId).name,
+            code: generateTicketCode(),
+          })),
+          { transaction, validate: true }
+        );
+      }
       await recordPurchaseTransition(purchase, null, "pending", transaction);
       return { purchase, items };
     });
@@ -529,8 +619,8 @@ const createCheckoutSession = async (req, res) => {
         id: purchase.id,
         eventId: purchase.eventId,
         lotName: purchase.lotName,
-        items: items.map(({ lotName, unitPrice, quantity, packSize, discountPercent }) => ({
-          lotName, unitPrice, quantity, packSize, discountPercent,
+        items: items.map(({ lotName, unitPrice, quantity, packSize, discountPercent, kind }) => ({
+          lotName, unitPrice, quantity, packSize, discountPercent, kind,
         })),
         buyerEmail: purchase.buyerEmail,
         quantity: purchase.quantity,
@@ -613,7 +703,8 @@ const handlePaymentWebhook = async (req, res) => {
       // cupo (por ejemplo, un pago en efectivo): se intenta reservar de nuevo
       const lateApproval = status === "approved" && purchase.status === "failed";
       if (status === "refunded" && purchase.status === "completed") {
-        const { voided, used } = await voidPurchase(purchase, transaction);
+        const voidResult = await voidPurchase(purchase, transaction);
+        const { voided, used } = voidResult;
         console.error(
           `COMPRA DEVUELTA O CONTRACARGADA: la compra ${purchase.id} (${maskEmail(purchase.buyerEmail)}) pasó a "refunded"; ` +
             `${voided} entrada(s) anulada(s)${used ? `, ${used} ya habían entrado` : ""}`
@@ -630,6 +721,7 @@ const handlePaymentWebhook = async (req, res) => {
             status: { from: "completed", to: "refunded" },
             ticketsVoided: voided,
             ticketsAlreadyUsed: used,
+            ...parkingDetails(voidResult),
           },
           transaction,
           strict: true,
@@ -661,8 +753,9 @@ const handlePaymentWebhook = async (req, res) => {
         purchase.status = "completed";
         await purchase.save({ transaction });
 
-        // Una entrada por persona, cada una con su propio código y su lote
-        const tickets = items.flatMap((item) =>
+        // Una entrada por persona, cada una con su propio código y su lote. El
+        // estacionamiento NUNCA genera un Ticket: se filtra por el tipo guardado en la línea
+        const tickets = items.filter((item) => !isParking(item)).flatMap((item) =>
           Array.from({ length: item.quantity }, () => ({
             eventId: purchase.eventId,
             purchaseId: purchase.id,
@@ -672,8 +765,18 @@ const handlePaymentWebhook = async (req, res) => {
           }))
         );
         await Ticket.bulkCreate(tickets, { transaction });
+        const [passes] = await ParkingPass.update(
+          { status: "valid" },
+          { where: { purchaseId: purchase.id, status: "pending" }, transaction }
+        );
         await recordPurchaseTransition(purchase, previous, "completed", transaction);
-        outcome = { id: purchase.id, eventId: purchase.eventId, confirmed: true, tickets: tickets.length };
+        outcome = {
+          id: purchase.id,
+          eventId: purchase.eventId,
+          confirmed: true,
+          tickets: tickets.length,
+          ...(passes ? { parkingPasses: passes } : {}),
+        };
 
         // El email se manda después del commit, así nunca llega una entrada que no existe
         transaction.afterCommit(() => {
@@ -821,8 +924,8 @@ const getEventSalesTotals = async (req, res) => {
       success: true,
       generatedAt: new Date().toISOString(),
       rows,
-      lots: lots.map(({ id, name, position, quantity, ticketsAvailable, locked }) => ({
-        id, name, position, quantity, ticketsAvailable, locked,
+      lots: lots.map(({ id, name, position, quantity, ticketsAvailable, locked, kind }) => ({
+        id, name, position, quantity, ticketsAvailable, locked, kind,
       })),
       packs: packs.map(({ lotId, quantity, discountPercent }) => ({ lotId, quantity, discountPercent })),
     });
@@ -834,10 +937,10 @@ const getEventSalesTotals = async (req, res) => {
 
 // Una página de compras: total, ids de la página (sin includes, así limit cuenta compras y no
 // filas del join) y después esas compras con sus entradas y líneas
-const sendBuyersPage = async (req, res, { page, pageSize, status, q }) => {
+const sendBuyersPage = async (req, res, { page, pageSize, status, q, type }) => {
   const eventId = req.managedEvent.id;
   try {
-    const { where, bind } = buyersWhere({ eventId, status, q });
+    const { where, bind } = buyersWhere({ eventId, status, q, type });
     const from = `FROM "Purchases" AS "Purchase" WHERE ${where}`;
     const [counted] = await sequelize.query(`SELECT COUNT(*) AS "total" ${from}`, {
       bind,
@@ -865,7 +968,14 @@ const sendBuyersPage = async (req, res, { page, pageSize, status, q }) => {
             {
               model: PurchaseItem,
               as: "items",
-              attributes: ["lotId", "lotName", "unitPrice", "quantity", "packSize", "discountPercent"],
+              attributes: ["lotId", "lotName", "unitPrice", "quantity", "packSize", "discountPercent", "kind"],
+            },
+            {
+              model: ParkingPass,
+              as: "parkingPasses",
+              separate: true,
+              attributes: ["id", "purchaseId", "code", "status", "holderName", "plate", "usedAt", "lotName"],
+              order: [["code", "ASC"]],
             },
           ],
           order: [
@@ -895,7 +1005,7 @@ const sendBuyersPage = async (req, res, { page, pageSize, status, q }) => {
  *          para que el texto buscado (puede ser un email) no quede en la URL
  * @route   POST /api/purchases/event/:eventId/list
  * @access  Private (admin u organizador del evento)
- * @body    { page?, pageSize?, status?, q? }
+ * @body    { page?, pageSize?, status?, q?, type? }
  */
 const listEventPurchases = async (req, res) => {
   const params = parseListBody(req.body);
@@ -913,21 +1023,15 @@ const getEventPurchases = async (req, res) => sendBuyersPage(req, res, parseList
 
 const EXPORT_BATCH_SIZE = 200;
 
-// Tanda de compras (más nuevas primero) posteriores a `cursor`, con sus entradas por código
-const readExportBatch = async (eventId, cursor) => {
-  const where = { eventId };
-  if (cursor) {
-    where[Op.or] = [
-      { createdAt: { [Op.lt]: cursor.createdAt } },
-      { createdAt: cursor.createdAt, id: { [Op.lt]: cursor.id } },
-    ];
-  }
-  const purchases = await Purchase.findAll({
-    where,
-    attributes: ["id", "createdAt", "buyerName", "buyerEmail", "lotName", "status"],
-    order: [["createdAt", "DESC"], ["id", "DESC"]],
-    limit: EXPORT_BATCH_SIZE,
-  });
+const exportQuery = (where) => ({
+  where,
+  attributes: ["id", "createdAt", "buyerName", "buyerEmail", "lotName", "status", "quantity"],
+  order: [["createdAt", "DESC"], ["id", "DESC"]],
+});
+
+// Entradas y vehículos (por código) de una tanda de compras. `pendingPasses`: incluir los
+// estacionamientos sin pagar
+const withExportRows = async (purchases, { pendingPasses = false } = {}) => {
   const tickets = purchases.length
     ? await Ticket.findAll({
         where: { purchaseId: purchases.map((p) => p.id) },
@@ -935,10 +1039,62 @@ const readExportBatch = async (eventId, cursor) => {
         order: [["code", "ASC"]],
       })
     : [];
+  // En la exportación completa los estacionamientos sin pagar no van, como las compras sin entradas
+  const passes = purchases.length
+    ? await ParkingPass.findAll({
+        where: {
+          purchaseId: purchases.map((p) => p.id),
+          ...(pendingPasses ? {} : { status: { [Op.ne]: "pending" } }),
+        },
+        attributes: ["purchaseId", "code", "status", "usedAt", "lotName", "holderName", "plate"],
+        order: [["code", "ASC"]],
+      })
+    : [];
   const byPurchase = new Map(purchases.map((p) => [p.id, []]));
+  const passesByPurchase = new Map(purchases.map((p) => [p.id, []]));
   for (const ticket of tickets) byPurchase.get(ticket.purchaseId).push(ticket);
-  return { purchases, byPurchase };
+  for (const pass of passes) passesByPurchase.get(pass.purchaseId).push(pass);
+  return { purchases, byPurchase, passesByPurchase };
 };
+
+// Exportación completa: tandas (más nuevas primero) por cursor
+async function* allBatches(eventId) {
+  let cursor = null;
+  do {
+    const where = { eventId };
+    if (cursor) {
+      where[Op.or] = [
+        { createdAt: { [Op.lt]: cursor.createdAt } },
+        { createdAt: cursor.createdAt, id: { [Op.lt]: cursor.id } },
+      ];
+    }
+    const purchases = await Purchase.findAll({ ...exportQuery(where), limit: EXPORT_BATCH_SIZE });
+    yield await withExportRows(purchases);
+    cursor = purchases.length < EXPORT_BATCH_SIZE ? null : purchases[purchases.length - 1];
+  } while (cursor);
+}
+
+// Exportación filtrada: la misma condición que la lista. Primero los ids, en orden, y después
+// las compras por tandas
+async function* filteredBatches(eventId, filters) {
+  const { where, bind } = buyersWhere({ eventId, ...filters });
+  const ids = (
+    await sequelize.query(
+      `SELECT "Purchase"."id" AS "id" FROM "Purchases" AS "Purchase" WHERE ${where} ` +
+        `ORDER BY "Purchase"."createdAt" DESC, "Purchase"."id" DESC`,
+      { bind, type: QueryTypes.SELECT }
+    )
+  ).map((row) => row.id);
+  let from = 0;
+  do {
+    const chunk = ids.slice(from, from + EXPORT_BATCH_SIZE);
+    const purchases = chunk.length
+      ? await Purchase.findAll(exportQuery({ id: chunk, eventId }))
+      : [];
+    yield await withExportRows(purchases, { pendingPasses: true });
+    from += EXPORT_BATCH_SIZE;
+  } while (from < ids.length);
+}
 
 // Escribir respetando la contrapresión; si el cliente se fue, no queda esperando
 const writeChunk = (res, chunk) =>
@@ -953,13 +1109,8 @@ const writeChunk = (res, chunk) =>
     res.on("close", done);
   });
 
-/**
- * @desc    CSV con todas las entradas del evento (sin filtro ni búsqueda), generado por
- *          tandas. Cada descarga queda auditada, sin datos personales
- * @route   GET /api/purchases/event/:eventId/export
- * @access  Private (admin u organizador del evento)
- */
-const exportEventPurchases = async (req, res) => {
+// Escribe el CSV por tandas y audita la descarga, sin datos personales
+const streamCsv = async (req, res, { batches, linesOf, fileName, details = {} }) => {
   const event = req.managedEvent;
   let closed = false;
   res.once("close", () => {
@@ -974,29 +1125,30 @@ const exportEventPurchases = async (req, res) => {
       entityId: event.id,
       eventId: event.id,
       result,
-      details: { rows },
+      details: { rows, ...details },
     });
 
   try {
     // La primera tanda se lee antes de responder: si falla, sale un 500 normal
-    let batch = await readExportBatch(event.id, null);
+    let batch = await batches.next();
     res.set({
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${buyersCsv.csvFileName(event.title)}"`,
+      "Content-Disposition": `attachment; filename="${fileName}"`,
     });
     started = true;
     await writeChunk(res, buyersCsv.BOM + buyersCsv.csvLine(buyersCsv.HEADER));
 
-    while (batch.purchases.length && !closed) {
-      const lines = batch.purchases.flatMap((p) =>
-        buyersCsv.purchaseLines(p, batch.byPurchase.get(p.id))
+    while (!batch.done && !closed) {
+      const { purchases, byPurchase, passesByPurchase } = batch.value;
+      const lines = purchases.flatMap((p) =>
+        linesOf(p, byPurchase.get(p.id), passesByPurchase.get(p.id))
       );
       if (lines.length) {
         rows += lines.length;
         await writeChunk(res, buyersCsv.EOL + lines.join(buyersCsv.EOL));
       }
-      if (batch.purchases.length < EXPORT_BATCH_SIZE || closed) break;
-      batch = await readExportBatch(event.id, batch.purchases[batch.purchases.length - 1]);
+      if (closed) break;
+      batch = await batches.next();
     }
 
     // Antes de cerrar la respuesta, así el registro ya existe cuando termina la descarga
@@ -1014,6 +1166,41 @@ const exportEventPurchases = async (req, res) => {
 };
 
 /**
+ * @desc    CSV con todas las entradas y estacionamientos del evento (sin filtro ni búsqueda)
+ * @route   GET /api/purchases/event/:eventId/export
+ * @access  Private (admin u organizador del evento)
+ */
+const exportEventPurchases = (req, res) => {
+  const event = req.managedEvent;
+  return streamCsv(req, res, {
+    batches: allBatches(event.id),
+    linesOf: buyersCsv.purchaseLines,
+    fileName: buyersCsv.csvFileName(event.title),
+  });
+};
+
+/**
+ * @desc    CSV de lo que muestra la lista con sus filtros (todas las páginas). Va por POST para
+ *          que el texto buscado no quede en la URL; la auditoría guarda los filtros, no el texto
+ * @route   POST /api/purchases/event/:eventId/export
+ * @access  Private (admin u organizador del evento)
+ * @body    { status?, q?, type? }  los mismos de /list
+ */
+const exportFilteredPurchases = (req, res) => {
+  const event = req.managedEvent;
+  const params = parseListBody(req.body);
+  if (params.error) return res.status(400).json({ success: false, message: params.error });
+  const { status, q, type } = params;
+  return streamCsv(req, res, {
+    batches: filteredBatches(event.id, { status, q, type }),
+    linesOf: (purchase, tickets, passes) =>
+      buyersCsv.filteredLines(purchase, tickets, passes, type),
+    fileName: buyersCsv.filteredFileName(event.title, { status, q, type }),
+    details: { status, type: type || "all", search: Boolean(q) },
+  });
+};
+
+/**
  * @desc    Ver las entradas de una compra con su QR (link que recibe el comprador)
  * @route   GET /api/purchases/tickets/:accessToken
  * @access  Public (el token largo y aleatorio funciona como contraseña)
@@ -1022,7 +1209,7 @@ const getPurchaseTickets = async (req, res) => {
   try {
     const purchase = await Purchase.findOne({
       where: { accessToken: req.params.accessToken },
-      include: [{ model: Event, attributes: ["title", "date", "location"] }],
+      include: [{ model: Event, attributes: ["title", "date", "location", "parkingDoorPrice"] }],
     });
 
     if (!purchase) {
@@ -1037,6 +1224,14 @@ const getPurchaseTickets = async (req, res) => {
       order: [["lotName", "ASC"], ["createdAt", "ASC"], ["code", "ASC"]],
     });
 
+    const passes = await ParkingPass.findAll({
+      where: { purchaseId: purchase.id, status: { [Op.ne]: "pending" } },
+      order: [["lotName", "ASC"], ["createdAt", "ASC"], ["code", "ASC"]],
+    });
+    const event = purchase.Event.toJSON();
+    event.parkingDoorPrice =
+      event.parkingDoorPrice == null ? null : Number(event.parkingDoorPrice);
+
     res.json({
       success: true,
       purchase: {
@@ -1044,8 +1239,9 @@ const getPurchaseTickets = async (req, res) => {
         buyerEmail: purchase.buyerEmail,
         lotName: purchase.lotName,
         items: (await itemsOf(purchase)).map(
-          ({ lotName, unitPrice, quantity, packSize, discountPercent }) => ({
+          ({ lotName, unitPrice, quantity, packSize, discountPercent, kind }) => ({
             lotName,
+            kind: kind || "ticket",
             unitPrice,
             quantity,
             packSize: packSize || null,
@@ -1057,7 +1253,17 @@ const getPurchaseTickets = async (req, res) => {
         status: purchase.status,
         expiresAt: purchase.status === "pending" ? paymentDeadline(purchase) : null,
       },
-      event: purchase.Event,
+      event,
+      parking: await Promise.all(
+        passes.map(async (pass) => ({
+          code: pass.code,
+          status: pass.status,
+          holderName: pass.holderName,
+          plate: pass.plate,
+          lotName: pass.lotName,
+          qr: await QRCode.toDataURL(pass.code, { width: 300, margin: 2 }),
+        }))
+      ),
       tickets: await Promise.all(
         tickets.map(async (ticket) => ({
           code: ticket.code,
@@ -1078,14 +1284,72 @@ const getPurchaseTickets = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Corregir nombre o patente de un estacionamiento que no ingresó ni fue anulado
+ * @route   PUT /api/purchases/event/:eventId/parking/:passId
+ * @access  Private (admin u organizador del evento)
+ * @body    { holderName?, plate? }
+ */
+const updateParkingPass = async (req, res) => {
+  const eventId = req.managedEvent.id;
+  try {
+    const body = req.body || {};
+    const data = {};
+    if (body.holderName !== undefined) {
+      data.holderName = parseHolderName(body.holderName);
+      if (!data.holderName) return res.status(400).json({ success: false, message: NAME_ERROR });
+    }
+    if (body.plate !== undefined) {
+      data.plate = normalizePlate(body.plate);
+      if (!data.plate) return res.status(400).json({ success: false, message: PLATE_ERROR });
+    }
+    if (!Object.keys(data).length) {
+      return res.status(400).json({ success: false, message: "No hay nada para cambiar" });
+    }
+
+    const pass = await ParkingPass.findOne({ where: { id: req.params.passId, eventId } });
+    if (!pass) {
+      return res.status(404).json({ success: false, message: "Estacionamiento no encontrado" });
+    }
+    // Condicional: si ingresa o se anula mientras tanto, no se toca. silent: no cambia ningún
+    // número, así el pase no queda más nuevo que los totalizadores
+    const [changed] = await ParkingPass.update(data, {
+      where: { id: pass.id, status: ["pending", "valid"] },
+      silent: true,
+    });
+    if (!changed) {
+      return res.status(400).json({
+        success: false,
+        message: "No se puede cambiar: el vehículo ya ingresó o el estacionamiento está anulado",
+      });
+    }
+    // Sin nombre ni patente: solo qué campos cambiaron
+    await audit(req, {
+      action: "PARKING_PASS_UPDATE",
+      entityType: "ParkingPass",
+      entityId: pass.id,
+      eventId,
+      details: Object.fromEntries(Object.keys(data).map((key) => [key, true])),
+    });
+    await pass.reload();
+    const { id, code, status, holderName, plate, lotName, usedAt } = pass;
+    res.json({ success: true, pass: { id, code, status, holderName, plate, lotName, usedAt } });
+  } catch (error) {
+    logBuyersError("corregir un estacionamiento", eventId, error);
+    res.status(500).json({ success: false, message: "Error al corregir el estacionamiento" });
+  }
+};
+
 module.exports = {
   createCheckoutSession,
+  updateParkingPass,
   handlePaymentWebhook,
   getSalesStatus,
   getEventPurchases,
   getEventSalesTotals,
   listEventPurchases,
   exportEventPurchases,
+  exportFilteredPurchases,
   getPurchaseTickets,
   resendPurchaseEmail,
   voidPurchaseFromPanel,

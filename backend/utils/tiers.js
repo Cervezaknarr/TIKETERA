@@ -21,6 +21,8 @@ const lockedLotIds = (lots) => {
   const locked = new Set();
   const byEvent = new Map();
   for (const lot of lots || []) {
+    // El estacionamiento no tiene tandas: ni se bloquea ni corta o encabeza una cadena
+    if (lot.kind === "parking") continue;
     const key = lot.eventId ?? null;
     if (!byEvent.has(key)) byEvent.set(key, []);
     byEvent.get(key).push(lot);

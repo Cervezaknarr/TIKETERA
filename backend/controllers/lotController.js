@@ -6,6 +6,8 @@ const Pack = require("../models/Pack");
 const { sequelize } = require("../config/database");
 const { parseLotInput, withLots } = require("../utils/lots");
 const { audit } = require("../utils/audit");
+const PurchaseItem = require("../models/PurchaseItem");
+const { isParking } = require("../utils/parking");
 
 /**
  * Buscar el evento y verificar que el usuario logueado puede administrarlo.
@@ -69,7 +71,12 @@ const addLot = async (req, res) => {
       entityType: "Lot",
       entityId: lot.id,
       eventId: event.id,
-      details: { price: Number(lot.price), quantity: lot.quantity, ...(lot.afterPrevious ? { afterPrevious: true } : {}) },
+      details: {
+        price: Number(lot.price),
+        quantity: lot.quantity,
+        ...(lot.afterPrevious ? { afterPrevious: true } : {}),
+        ...(isParking(lot) ? { kind: lot.kind } : {}),
+      },
     });
     res.status(201).json({ success: true, lot });
   } catch (error) {
@@ -93,6 +100,10 @@ const updateLot = async (req, res) => {
 
     const { error, data } = parseLotInput(req.body, { partial: true });
     if (error) return res.status(400).json({ success: false, message: error });
+    if (req.body.kind !== undefined && req.body.kind !== lot.kind) {
+      return res.status(400).json({ success: false, message: "El tipo de un lote no se puede cambiar" });
+    }
+    if (isParking(lot)) delete data.afterPrevious;
     if (data.name && (await nameTaken(event.id, data.name, lot.id))) {
       return res.status(400).json({ success: false, message: "Ya existe un lote con ese nombre" });
     }
@@ -179,13 +190,17 @@ const deleteLot = async (req, res) => {
     const lot = await Lot.findOne({ where: { id: req.params.lotId, eventId: event.id } });
     if (!lot) return res.status(404).json({ success: false, message: "Lote no encontrado" });
 
-    if ((await Lot.count({ where: { eventId: event.id } })) === 1) {
+    if (!isParking(lot) && (await Lot.count({ where: { eventId: event.id, kind: "ticket" } })) === 1) {
       return res.status(400).json({
         success: false,
         message: "El evento tiene que tener al menos un lote",
       });
     }
-    if ((await Purchase.count({ where: { lotId: lot.id } })) > 0) {
+    // El estacionamiento mira también las líneas: en un carrito la compra no guarda el lote
+    const sold =
+      (await Purchase.count({ where: { lotId: lot.id } })) > 0 ||
+      (isParking(lot) && (await PurchaseItem.count({ where: { lotId: lot.id } })) > 0);
+    if (sold) {
       return res.status(400).json({
         success: false,
         message: "Este lote ya tiene compras: no se puede borrar, pero podés agotarlo",

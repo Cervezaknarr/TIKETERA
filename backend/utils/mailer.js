@@ -1,5 +1,6 @@
 const { Resend } = require("resend");
 const QRCode = require("qrcode");
+const { NOT_INCLUDED, doorPriceNotice } = require("./parking");
 
 // El envío queda inactivo hasta que se configure RESEND_API_KEY
 const resend = process.env.RESEND_API_KEY
@@ -27,11 +28,11 @@ const ticketsUrl = (accessToken) =>
   `${process.env.FRONTEND_URL || "http://localhost:5500"}/#/entradas/${accessToken}`;
 
 /**
- * Enviar al comprador un email con el QR y el código de cada entrada
- * @param {{ purchase: object, event: object, tickets: object[] }} data
+ * Enviar al comprador un email con el QR y el código de cada entrada y estacionamiento
+ * @param {{ purchase: object, event: object, tickets: object[], passes?: object[] }} data
  * @returns {Promise<boolean>} true si se envió, false si el envío está inactivo
  */
-const sendTicketsEmail = async ({ purchase, event, tickets }) => {
+const sendTicketsEmail = async ({ purchase, event, tickets, passes = [] }) => {
   if (!resend) {
     if (process.env.NODE_ENV === "production") {
       // En producción nunca se escribe el email ni el link (lleva el accessToken)
@@ -46,13 +47,17 @@ const sendTicketsEmail = async ({ purchase, event, tickets }) => {
   }
 
   // QR como imágenes inline (cid:): Gmail y otros bloquean imágenes en base64
-  const attachments = await Promise.all(
-    tickets.map(async (ticket, i) => ({
-      filename: `entrada-${i + 1}.png`,
-      content: await QRCode.toBuffer(ticket.code, { width: 300, margin: 2 }),
-      contentId: `qr-${i + 1}`,
-    }))
-  );
+  const qrFile = async (code, filename, contentId) => ({
+    filename,
+    content: await QRCode.toBuffer(code, { width: 300, margin: 2 }),
+    contentId,
+  });
+  const attachments = await Promise.all([
+    ...tickets.map((ticket, i) => qrFile(ticket.code, `entrada-${i + 1}.png`, `qr-${i + 1}`)),
+    ...passes.map((pass, i) =>
+      qrFile(pass.code, `estacionamiento-${i + 1}.png`, `parking-${i + 1}`)
+    ),
+  ]);
 
   const ticketsHtml = tickets
     .map(
@@ -65,6 +70,24 @@ const sendTicketsEmail = async ({ purchase, event, tickets }) => {
     )
     .join("");
 
+  const notice = [NOT_INCLUDED, doorPriceNotice(event.parkingDoorPrice)].filter(Boolean).join(" ");
+  // Borde y título distintos: no tiene que confundirse con una entrada
+  const parkingHtml = passes
+    .map(
+      (pass, i) => `
+      <div style="border:3px dashed #1c1e26;border-radius:12px;padding:16px;margin:12px 0;text-align:center">
+        <p style="margin:0;font-size:20px;letter-spacing:2px"><b>ESTACIONAMIENTO</b></p>
+        <p style="margin:4px 0 8px;color:#6b7080">${i + 1} de ${passes.length} · ${esc(pass.lotName)}</p>
+        <img src="cid:parking-${i + 1}" width="220" height="220" alt="QR ${esc(pass.code)}">
+        <p style="font-family:monospace;font-size:22px;letter-spacing:2px;margin:8px 0"><b>${esc(pass.code)}</b></p>
+        <p style="margin:0">${esc(pass.holderName)}<br>Patente <b>${esc(pass.plate)}</b></p>
+        <p style="margin:8px 0 0"><b>${esc(notice)}</b></p>
+      </div>`
+    )
+    .join("");
+  const onlyParking = passes.length > 0 && tickets.length === 0;
+  const what = onlyParking ? "tu estacionamiento" : "tus entradas";
+
   const date = new Date(event.date).toLocaleString("es-AR", {
     timeZone: "America/Argentina/Buenos_Aires",
   });
@@ -72,15 +95,16 @@ const sendTicketsEmail = async ({ purchase, event, tickets }) => {
   const { error } = await resend.emails.send({
     from: process.env.RESEND_FROM,
     to: purchase.buyerEmail,
-    subject: `Tus entradas para ${event.title}`,
+    subject: onlyParking ? `Tu estacionamiento para ${event.title}` : `Tus entradas para ${event.title}`,
     html: `
       <div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;color:#1c1e26">
         <h2>¡Hola ${esc(purchase.buyerName)}!</h2>
-        <p>Estas son tus entradas${purchase.lotName ? ` (${esc(purchase.lotName)})` : ""} para <b>${esc(event.title)}</b>.</p>
+        <p>${onlyParking ? "Este es tu estacionamiento" : `Estas son tus entradas${purchase.lotName ? ` (${esc(purchase.lotName)})` : ""}`} para <b>${esc(event.title)}</b>.</p>
         <p style="color:#6b7080">📅 ${esc(date)}<br>📍 ${esc(event.location)}</p>
-        <p>Cada QR es para una persona. Si alguien no puede escanearlo, el staff puede ingresar el código a mano.</p>
+        ${tickets.length ? "<p>Cada QR es para una persona. Si alguien no puede escanearlo, el staff puede ingresar el código a mano.</p>" : ""}
         ${ticketsHtml}
-        <p><a href="${ticketsUrl(purchase.accessToken)}">Ver mis entradas en la web</a></p>
+        ${parkingHtml}
+        <p><a href="${ticketsUrl(purchase.accessToken)}">Ver ${what} en la web</a></p>
       </div>`,
     attachments,
   });

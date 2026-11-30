@@ -62,6 +62,44 @@ function evThumb(e) {
   return `<div class="ev-thumb ev-thumb-date" aria-hidden="true"><b>${d.getDate()}</b><span>${esc(d.toLocaleString('es-AR', { month: 'short' }).replace('.', ''))}</span></div>`;
 }
 
+// Fecha de la tarjeta, sin segundos: "mié, 30 dic 2026, 21:00 hs"
+const cardDate = (d) => new Date(d).toLocaleString('es-AR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' hs';
+
+// Tarjeta de un evento: cabecera con foto, lotes en venta, contadores, acciones y link público.
+// `stats` = ingresos del escáner (null si no se pudieron leer)
+function eventAdminCard(e, stats) {
+  const onSale = e.lots.filter(l => !l.locked && l.ticketsAvailable > 0);
+  const count = (value, label) => `<div><b>${value}</b><span>${label}</span></div>`;
+  const row = (l) => `
+      <li class="ev-lotrow">
+        <div class="ev-lotinfo">
+          <b>${esc(l.name)}</b>
+          <span class="muted">${money(l.price)} · ${l.quantity - l.ticketsAvailable} de ${l.quantity} ${isParking(l) ? 'lugares' : 'entradas'}</span>
+        </div>
+        <div class="ev-lottags">${isParking(l) && !/estacionamiento/i.test(l.name) ? '<span class="tag">Estacionamiento</span>' : ''}${lotTags(l)}</div>
+      </li>`;
+  return `
+    <article class="card ev-admin">
+      <div class="ev-head">
+        ${evThumb(e)}
+        <div class="ev-admin-body">
+          <h3>${esc(e.title)}</h3>
+          <div class="ev-flags"><span class="tag ${e.status === 'published' ? 'completed' : 'failed'}">${eventStatus[e.status]}</span>${e.unlisted ? ' <span class="tag">No listado</span>' : ''}${ageOf(e) ? ` <span class="tag">+${ageOf(e)}</span>` : ''}</div>
+        </div>
+      </div>
+      <div class="ev-meta"><div class="ev-date">📅 ${esc(cardDate(e.date))}</div><div class="ev-place">📍 ${esc(e.location)}</div></div>
+      <div class="ev-counts">
+        ${count(e.ticketsAvailable, 'disponibles')}
+        ${stats ? count(stats.total, 'vendidas') + count(stats.admitted, 'ingresaron') : ''}
+      </div>
+      ${onSale.length ? `<ul class="ev-lotlist" aria-label="A la venta">${onSale.map(row).join('')}</ul>` : '<p class="muted ev-nosale">No hay nada a la venta.</p>'}
+      <div class="ev-actions"><button onclick="go('buyers','${e.id}')">Compradores</button>
+        <button class="ghost" onclick="go('courtesies','${e.id}')">Cortesías</button>
+        <button class="ghost" onclick="go('edit','${e.id}')">Editar</button></div>
+      <div class="ev-link"><a href="/e/${esc(e.slug)}" target="_blank" rel="noopener">🔗 ${location.origin}/e/${esc(e.slug)}</a></div>
+    </article>`;
+}
+
 async function viewEvents() {
   $('view').innerHTML = '<p class="muted">Cargando…</p>';
   try {
@@ -70,25 +108,7 @@ async function viewEvents() {
     const stats = await Promise.all(events.map(e =>
       api(`/checkin/events/${e.id}/stats`, { auth: true }).then(r => r.stats).catch(() => null)));
     $('view').innerHTML = `<h2>Eventos</h2>` + (events.length
-      ? `<div class="grid">${events.map((e, i) => `
-        <div class="card ev-admin">
-          ${evThumb(e)}
-          <div class="ev-admin-body">
-          <h3>${esc(e.title)} <span class="tag ${e.status === 'published' ? 'completed' : 'failed'}">${eventStatus[e.status]}</span>${e.unlisted ? ' <span class="tag">No listado</span>' : ''}${ageOf(e) ? ` <span class="tag">+${ageOf(e)}</span>` : ''}</h3>
-          <div class="ev-meta"><div class="ev-date">📅 ${new Date(e.date).toLocaleString('es-AR')}</div><div class="ev-place">📍 ${esc(e.location)}</div></div>
-          <div class="lots">${e.lots.filter(l => !l.locked && l.ticketsAvailable > 0).map(l => `
-            <div class="lot ${l.ticketsAvailable < 1 ? 'sold' : ''}">
-              <b>${esc(l.name)}</b>
-              <span class="muted">${l.quantity - l.ticketsAvailable}/${l.quantity} · ${money(l.price)}
-                ${lotTags(l)}</span>
-            </div>`).join('')}</div>
-          <div class="muted">${e.ticketsAvailable} disponibles${stats[i] ? ` · ${stats[i].total} vendidas · ${stats[i].admitted} ingresaron` : ''}</div>
-          <p class="ev-actions"><button onclick="go('buyers','${e.id}')">Compradores</button>
-             <button class="ghost" onclick="go('courtesies','${e.id}')">Cortesías</button>
-             <button class="ghost" onclick="go('edit','${e.id}')">Editar</button></p>
-          </div>
-        <div class="ev-link"><a href="/e/${esc(e.slug)}" target="_blank">🔗 ${location.origin}/e/${esc(e.slug)}</a></div>
-        </div>`).join('')}</div>`
+      ? `<div class="grid ev-grid">${events.map((e, i) => eventAdminCard(e, stats[i])).join('')}</div>`
       : `<p class="muted">Todavía no hay eventos.</p><p><button onclick="go('edit')">Crear el primero</button></p>`);
   } catch (err) { $('view').innerHTML = ''; flash(err.message, 'err'); }
 }
@@ -112,6 +132,11 @@ const tierField = (id, afterPrevious, cls = '', first = false) => {
   return `<div class="grow"><label>Cómo se vende</label><select ${id ? `id="${id}"` : ''} class="${cls}" ${first ? 'disabled' : ''}><option value="false" ${on ? '' : 'selected'}>Se vende a la vez</option><option value="true" ${on ? 'selected' : ''}>Se activa cuando se agote la anterior</option></select></div>`;
 };
 
+// Tipo de lote: se elige al crearlo y no cambia. El estacionamiento no usa tandas
+const kindField = (attrs, kind = 'ticket') => `<div class="grow"><label>Tipo</label><select ${attrs}><option value="ticket" ${kind === 'ticket' ? 'selected' : ''}>Entrada</option><option value="parking" ${kind === 'parking' ? 'selected' : ''}>Estacionamiento</option></select></div>`;
+const parkingHelp = '<p class="muted">Los lotes de <b>estacionamiento</b> no incluyen la entrada, piden nombre y patente, tienen su propio tope por compra y se venden siempre a la vez.</p>';
+function toggleNewTier() { $('nTierRow').style.display = $('nKind').value === 'parking' ? 'none' : ''; }
+
 const lotNamesList = '<datalist id="lotNames"><option value="EARLY"><option value="VIP"><option value="General"><option value="Jugador"></datalist>';
 
 let currentLotIds = [];
@@ -126,6 +151,7 @@ async function viewEdit(id) {
   try { ({ users: organizers } = await api('/users', { auth: true })); organizers = organizers.filter(u => u.role === 'organizer'); } catch { /* sin lista: el selector queda vacío */ }
 
   currentLotIds = e.lots.map(l => l.id);
+  const ticketLots = e.lots.filter(l => !isParking(l));
   coverData = undefined; // sin tocar: el evento conserva su portada
   const eventFields = `
       <label>Portada</label>
@@ -149,6 +175,9 @@ async function viewEdit(id) {
       <input id="eMinAge" type="number" min="1" max="99" step="1" list="eAgeOpts" placeholder="Sin restricción" value="${ageOf(e) || ''}">
       <datalist id="eAgeOpts"><option value="16"><option value="18"><option value="21"><option value="23"></datalist>
       <p class="muted" style="margin:4px 0 12px">Muestra la etiqueta «+edad» en el evento. No cambia la compra. Vacío = sin etiqueta.</p>
+      <label>Precio del estacionamiento en puerta (opcional)</label>
+      <input id="eParkingPrice" type="number" min="0.01" step="0.01" placeholder="Sin aviso" value="${e.parkingDoorPrice || ''}">
+      <p class="muted" style="margin:4px 0 12px">Solo se muestra como aviso a quien compra estacionamiento: es lo que sale en puerta sin reserva previa, si queda lugar. El sistema no lo cobra.</p>
       <label>Organizador (opcional)</label>
       <select id="eOrganizer">
         <option value="">Sin organizador (lo manejo yo)</option>
@@ -172,9 +201,11 @@ async function viewEdit(id) {
         <h3 style="margin-bottom:0">Tipos de entrada</h3>
         <p class="muted" style="margin-top:4px">Cada lote tiene su precio y su cantidad. Después los podés editar o agotar.</p>
         ${tierHelp}
+        ${parkingHelp}
         ${lotNamesList}
         <div id="lotRows"></div>
-        <p><button type="button" class="ghost" onclick="addLotRow()">+ Agregar lote</button></p>
+        <p><button type="button" class="ghost" onclick="addLotRow()">+ Agregar lote</button>
+          <button type="button" class="ghost" onclick="addLotRow('Estacionamiento', 'parking')">+ Agregar estacionamiento</button></p>
         <p><button>Publicar</button> <button type="button" class="ghost" onclick="go('events')">Cancelar</button></p>
       </form>
     </div>`;
@@ -194,13 +225,16 @@ async function viewEdit(id) {
     <h3>Tipos de entrada</h3>
     <p class="muted">Cambiar el precio o el nombre solo afecta las compras nuevas. “Vendidas” incluye las reservadas por compras que todavía no se pagaron.</p>
     ${tierHelp}
-    <p class="muted">Con las flechas ↑ ↓ cambiás el orden de los lotes: «la anterior» es el lote de arriba.</p>
+    ${parkingHelp}
+    <p class="muted">Con las flechas ↑ ↓ cambiás el orden de los lotes: «la anterior» es el lote de entradas de arriba.</p>
     ${e.lots.map((l, i) => {
       const sold = l.quantity - l.ticketsAvailable;
+      const parking = isParking(l);
+      const lastOfTickets = !parking && ticketLots.length < 2;
       return `
       <div class="card" style="margin-bottom:10px">
         <div class="row lotrow">
-          <div class="grow"><label>Lote</label><input id="lName_${l.id}" value="${esc(l.name)}" maxlength="60"></div>
+          <div class="grow"><label>${parking ? 'Estacionamiento' : 'Lote'}</label><input id="lName_${l.id}" value="${esc(l.name)}" maxlength="60"></div>
           <div><label>Precio</label><input id="lPrice_${l.id}" type="number" min="0" step="0.01" value="${Number(l.price)}"></div>
           <div><label>Cantidad asignada</label><input id="lQty_${l.id}" type="number" min="${sold}" step="1" value="${l.quantity}"></div>
           <div class="fit lot-move">
@@ -208,13 +242,13 @@ async function viewEdit(id) {
             <button type="button" class="ghost" title="Bajar" aria-label="Bajar" ${i === e.lots.length - 1 ? 'disabled' : ''} onclick="moveLot('${e.id}','${l.id}',1)">↓</button>
           </div>
         </div>
-        <div class="row lotrow">${tierField('lTier_' + l.id, l.afterPrevious, 'lTierEdit', i === 0)}</div>
+        ${parking ? '' : `<div class="row lotrow">${tierField('lTier_' + l.id, l.afterPrevious, 'lTierEdit', l.id === ticketLots[0].id)}</div>`}
         <p class="muted" style="margin:6px 0">Vendidas: <b>${sold}</b> · Disponibles: <b>${l.ticketsAvailable}</b>
-          ${lotTags(l)}</p>
+          ${lotTags(l)}${parking ? ' <span class="tag">Estacionamiento</span>' : ''}</p>
         <button type="button" onclick="saveLot('${e.id}','${l.id}')">Guardar lote</button>
         <button type="button" class="ghost" ${l.ticketsAvailable < 1 ? 'disabled' : ''} onclick="soldOutLot('${e.id}','${l.id}')">Agotar</button>
-        <button type="button" class="ghost danger" ${sold > 0 || e.lots.length < 2 ? 'disabled' : ''}
-          title="${sold > 0 ? 'Ya tiene ventas: podés agotarlo' : e.lots.length < 2 ? 'El evento necesita al menos un lote' : ''}"
+        <button type="button" class="ghost danger" ${sold > 0 || lastOfTickets ? 'disabled' : ''}
+          title="${sold > 0 ? 'Ya tiene ventas: podés agotarlo' : lastOfTickets ? 'El evento necesita al menos un lote' : ''}"
           onclick="deleteLotBtn('${e.id}','${l.id}')">Borrar</button>
       </div>`;
     }).join('')}
@@ -226,8 +260,9 @@ async function viewEdit(id) {
         <div class="grow"><label>Lote</label><input id="nName" list="lotNames" maxlength="60" placeholder="EARLY, VIP…"></div>
         <div><label>Precio</label><input id="nPrice" type="number" min="0" step="0.01"></div>
         <div><label>Cantidad</label><input id="nQty" type="number" min="1" step="1"></div>
+        ${kindField('id="nKind" onchange="toggleNewTier()"')}
       </div>
-      <div class="row lotrow">${tierField('nTier', false, '', e.lots.length === 0)}</div>
+      <div class="row lotrow" id="nTierRow">${tierField('nTier', false, '', ticketLots.length === 0)}</div>
       <p class="muted" style="margin:0 0 8px">El lote nuevo queda al final de la lista.</p>
       <button type="button" onclick="addLotBtn('${e.id}')">Agregar lote</button>
     </div>
@@ -259,7 +294,7 @@ async function viewEdit(id) {
   previewMap();
 }
 
-const packLotOptions = (e, selected) => e.lots.map(l =>
+const packLotOptions = (e, selected) => e.lots.filter(l => !isParking(l)).map(l =>
   `<option value="${l.id}" ${l.id === selected ? 'selected' : ''}>${esc(l.name)} (${money(l.price)})</option>`).join('');
 // "5 × $950 = $4.750 (antes $5.000)" para ver el precio final del pack
 function packPreview(e, p) {
@@ -271,13 +306,14 @@ function packPreview(e, p) {
 
 
 // Fila para cargar un lote (nombre, precio, cantidad) al crear el evento
-function addLotRow(name = '') {
+function addLotRow(name = '', kind = 'ticket') {
   const row = document.createElement('div');
   row.className = 'row lotrow';
   row.innerHTML = `
     <div class="grow"><label>Lote</label><input class="lName" list="lotNames" value="${esc(name)}" placeholder="EARLY, VIP…" required maxlength="60"></div>
     <div><label>Precio</label><input class="lPrice" type="number" min="0" step="0.01" required></div>
     <div><label>Cantidad</label><input class="lQty" type="number" min="1" step="1" required></div>
+    ${kindField('class="lKind" onchange="syncRowArrows()"', kind)}
     ${tierField('', false, 'lTier')}
     <div class="fit lot-move">
       <button type="button" class="ghost lot-up" title="Subir" aria-label="Subir" onclick="moveLotRow(this, -1)">↑</button>
@@ -290,12 +326,19 @@ function addLotRow(name = '') {
 // En el alta el orden es el del formulario: se mueven las filas, sin llamar a la API
 function syncRowArrows() {
   const rows = [...document.querySelectorAll('#lotRows .lotrow')];
+  let first = true; // todavía no apareció un lote de entradas
   rows.forEach((r, i) => {
     r.querySelector('.lot-up').disabled = i === 0;
     r.querySelector('.lot-down').disabled = i === rows.length - 1;
-    // El primero no tiene anterior: queda fijo en «a la vez»
+    const parking = r.querySelector('.lKind')?.value === 'parking';
+    // El primer lote de entradas no tiene anterior y el estacionamiento no usa tandas
+    const fixed = parking || first;
+    if (!parking) first = false;
     const sel = r.querySelector('.lTier');
-    if (sel) { if (i === 0) sel.value = 'false'; sel.disabled = i === 0; }
+    if (!sel) return;
+    if (fixed) sel.value = 'false';
+    sel.disabled = fixed;
+    if (sel.parentElement?.style) sel.parentElement.style.display = parking ? 'none' : '';
   });
 }
 function moveLotRow(btn, dir) {
@@ -373,6 +416,8 @@ async function submitEvent(ev, id) {
     status: $('eStatus').value, unlisted: $('eUnlisted').checked, organizerId: $('eOrganizer').value || null, minAge: $('eMinAge').value === '' ? null : Number($('eMinAge').value),
   };
   if (coverData !== undefined) body.imageUrl = coverData;
+  const doorPrice = $('eParkingPrice');
+  if (doorPrice) body.parkingDoorPrice = doorPrice.value ? Number(doorPrice.value) : null;
   // Al crear van los lotes. Al editar solo los datos del evento: los lotes (precio y
   // cupo) se editan aparte, así una venta en curso no se pisa con un número viejo
   if (!id) {
@@ -381,6 +426,7 @@ async function submitEvent(ev, id) {
       price: Number(r.querySelector('.lPrice').value),
       quantity: Number(r.querySelector('.lQty').value),
       afterPrevious: tierValue(r.querySelector('.lTier').value),
+      kind: r.querySelector('.lKind')?.value || 'ticket',
     }));
   }
   try {
@@ -391,10 +437,11 @@ async function submitEvent(ev, id) {
 }
 
 async function saveLot(eventId, lotId) {
+  const tier = $('lTier_' + lotId); // el estacionamiento no tiene selector de tandas
   try {
     await api(`/events/${eventId}/lots/${lotId}`, { method: 'PUT', auth: true, body: {
       name: $('lName_' + lotId).value, price: Number($('lPrice_' + lotId).value), quantity: Number($('lQty_' + lotId).value),
-      afterPrevious: tierValue($('lTier_' + lotId).value),
+      ...(tier ? { afterPrevious: tierValue(tier.value) } : {}),
     }});
     await viewEdit(eventId);
     flash('Lote actualizado');
@@ -461,9 +508,10 @@ async function deleteLotBtn(eventId, lotId) {
 async function addLotBtn(eventId) {
   try {
     if ($('nPrice').value === '') throw new Error('Completá el precio del lote');
+    const kind = $('nKind')?.value || 'ticket';
     await api(`/events/${eventId}/lots`, { method: 'POST', auth: true, body: {
       name: $('nName').value, price: Number($('nPrice').value), quantity: Number($('nQty').value),
-      afterPrevious: tierValue($('nTier').value),
+      afterPrevious: kind === 'ticket' && tierValue($('nTier').value), kind,
     }});
     await viewEdit(eventId);
     flash('Lote agregado');
@@ -605,7 +653,7 @@ async function viewPayments() {
       <tbody>${events.map(e => `
         <tr>
           <td><b>${esc(e.title)}</b></td>
-          <td>${e.hasPaymentAccount ? '<span class="tag completed">Con cuenta activa</span>' : '<span class="tag failed">Sin cuenta: no vende</span>'}${e.salesPaused ? ' <span class="tag">Ventas pausadas</span>' : ''}</td>
+          <td>${e.hasPaymentAccount ? '<span class="tag completed">Con cuenta activa</span>' : '<span class="tag failed">Sin cuenta: no vende</span>'}${e.salesPaused ? ' <span class="tag">Ventas pausadas</span>' : ''}${e.tokenExpiry ? `<br><small class="muted">Token:</small> ${tokenExpiryHtml(e.tokenExpiry)}` : ''}</td>
           <td><button class="ghost" onclick="viewEventPayments('${e.id}')">Administrar cobro</button></td>
         </tr>`).join('')}
       </tbody></table>` : '<p class="muted">Todavía no hay eventos.</p>'}
@@ -646,12 +694,13 @@ async function viewEventPayments(eventId) {
 
   <div class="card table-wrap" style="margin-bottom:14px">
     <h3>Cuentas de Mercado Pago de este evento</h3>
-    ${d.accounts.length ? `<table>
-      <thead><tr><th>Cuenta</th><th>Token</th><th>Estado</th><th></th></tr></thead>
+    ${d.accounts.length ? `${tokenExpiryHelp}<table>
+      <thead><tr><th>Cuenta</th><th>Token</th><th>Vencimiento</th><th>Estado</th><th></th></tr></thead>
       <tbody>${d.accounts.map(a => `
         <tr>
           <td><b>${esc(a.name)}</b></td>
           <td class="muted">…${esc(a.tokenHint)}</td>
+          <td>${tokenExpiryCell(eventId, a, 'viewEventPayments')}</td>
           <td>${a.active ? '<span class="tag completed">Activa</span>' : '<span class="tag">Inactiva</span>'}</td>
           <td style="white-space:nowrap">
             ${a.active ? '' : `<button class="ghost" ${d.salesPaused || !active ? '' : 'disabled title="Pausá las ventas del evento para cambiar de cuenta"'} onclick="activateAccount('${eventId}', '${a.id}', this.dataset.name)" data-name="${esc(a.name)}">Activar</button>
@@ -668,6 +717,7 @@ async function viewEventPayments(eventId) {
     <form onsubmit="submitAccount(event, '${eventId}')">
       <label>Nombre (para reconocerla)</label><input id="aName" required maxlength="60" placeholder="Cuenta de Juan">
       <label>Access Token de producción</label><input id="aToken" type="password" required autocomplete="off">
+      <label for="aExpires">Vence el (opcional)</label><input id="aExpires" type="date">
       <p><button ${d.keyConfigured ? '' : 'disabled'}>Agregar cuenta</button></p>
     </form>
   </div>`;
@@ -676,7 +726,8 @@ async function viewEventPayments(eventId) {
 async function submitAccount(ev, eventId) {
   ev.preventDefault();
   try {
-    await api(`/organizer/events/${eventId}/payments/accounts`, { method: 'POST', auth: true, body: { name: $('aName').value, accessToken: $('aToken').value } });
+    const expiresOn = $('aExpires')?.value;
+    await api(`/organizer/events/${eventId}/payments/accounts`, { method: 'POST', auth: true, body: { name: $('aName').value, accessToken: $('aToken').value, ...(expiresOn ? { expiresOn } : {}) } });
     await viewEventPayments(eventId);
     flash('Cuenta agregada. Todavía no cobra: activala cuando quieras usarla.');
   } catch (err) { flash(err.message, 'err'); }
@@ -746,7 +797,7 @@ async function viewUsers() {
           <td><b>${esc(u.name)}</b></td>
           <td class="muted">${esc(u.email)}</td>
           <td><span class="tag">${{ admin: 'Admin', organizer: 'Organizador' }[u.role] || 'Staff'}</span></td>
-          <td class="muted">${u.role === 'staff' ? (u.eventIds.length ? u.eventIds.map(id => esc(eventName(id))).join(', ') : '<b>Sin eventos: no puede escanear</b>') : u.role === 'organizer' ? esc(events.filter(e => e.organizerId === u.id).map(e => e.title).join(', ') || 'Sin eventos asignados') : 'Todos'}</td>
+          <td class="muted">${u.role === 'staff' ? (u.eventIds.length ? u.eventIds.map(id => esc(eventName(id)) + accessNote(u, id)).join(', ') : '<b>Sin eventos: no puede escanear</b>') : u.role === 'organizer' ? esc(events.filter(e => e.organizerId === u.id).map(e => e.title).join(', ') || 'Sin eventos asignados') : 'Todos'}</td>
           <td style="white-space:nowrap">${u.role !== 'admin' ? `
             ${u.role === 'staff' ? `<button class="ghost" onclick="editStaffEvents('${u.id}')">Eventos</button>` : ''}
             <button class="ghost" onclick="resetPassword('${u.id}', this.dataset.name)" data-name="${esc(u.name)}">Cambiar contraseña</button>
@@ -759,12 +810,22 @@ async function viewUsers() {
 
 let userEvents = [];
 
-// Casillas de eventos (staff en varios eventos)
-function eventChecks(prefix, events, selected) {
+// Casillas de eventos (staff en varios eventos). En los que tienen estacionamiento se elige
+// además qué controla ahí
+function eventChecks(prefix, events, selected, access = {}) {
   return `<div class="check-list">${events.map(e => `
-    <label class="check-item"><input type="checkbox" name="${prefix}" value="${e.id}" ${selected.includes(e.id) ? 'checked' : ''}><span>${esc(e.title)}</span></label>`).join('')}</div>`;
+    <label class="check-item"><input type="checkbox" name="${prefix}" value="${e.id}" ${selected.includes(e.id) ? 'checked' : ''}><span>${esc(e.title)}</span></label>${hasParking(e) ? `
+    <label class="check-access">Qué controla en ${esc(e.title)}${accessSelect(`id="${prefix}Access_${e.id}"`, access[e.id])}</label>` : ''}`).join('')}</div>`;
 }
 const checkedEvents = (prefix) => [...document.querySelectorAll(`input[name="${prefix}"]:checked`)].map(i => i.value);
+// { eventId: acceso } de los eventos marcados que tienen selector
+const checkedAccess = (prefix, ids) => Object.fromEntries(
+  ids.map(id => [id, $(`${prefix}Access_${id}`)?.value]).filter(([, value]) => value));
+// " (estacionamiento)" junto al evento, cuando no es solo la puerta
+const accessNote = (user, id) => {
+  const access = (user.eventAccess || {})[id];
+  return access && access !== 'door' ? ` (${accessLabels[access].toLowerCase()})` : '';
+};
 
 async function submitUser(ev) {
   ev.preventDefault();
@@ -772,7 +833,8 @@ async function submitUser(ev) {
   const eventIds = checkedEvents('uEv');
   if (role === 'staff' && !eventIds.length) return flash('Marcá al menos un evento para el staff', 'err');
   try {
-    await api('/users', { method: 'POST', auth: true, body: { name: $('uName').value, email: $('uEmail').value, password: $('uPass').value, role, eventIds } });
+    const eventAccess = role === 'staff' ? checkedAccess('uEv', eventIds) : {};
+    await api('/users', { method: 'POST', auth: true, body: { name: $('uName').value, email: $('uEmail').value, password: $('uPass').value, role, eventIds, ...(Object.keys(eventAccess).length ? { eventAccess } : {}) } });
     await viewUsers();
     flash('Usuario agregado. Pasale el email y la contraseña por un medio privado.');
   } catch (err) { flash(err.message, 'err'); }
@@ -786,7 +848,7 @@ async function editStaffEvents(id) {
   box.className = 'card';
   box.style.margin = '14px 0';
   box.innerHTML = `<h3>Eventos de ${esc(user.name)}</h3>
-    ${eventChecks('eEv', userEvents, user.eventIds)}
+    ${eventChecks('eEv', userEvents, user.eventIds, user.eventAccess)}
     <p><button id="saveEv">Guardar</button> <button class="ghost" id="cancelEv">Cancelar</button></p>`;
   $('view').prepend(box);
   box.scrollIntoView();
@@ -795,7 +857,8 @@ async function editStaffEvents(id) {
     const eventIds = checkedEvents('eEv');
     if (!eventIds.length) return flash('Marcá al menos un evento (o borrá al staff)', 'err');
     try {
-      await api('/users/' + id, { method: 'PUT', auth: true, body: { eventIds } });
+      const eventAccess = checkedAccess('eEv', eventIds);
+      await api('/users/' + id, { method: 'PUT', auth: true, body: { eventIds, ...(Object.keys(eventAccess).length ? { eventAccess } : {}) } });
       await viewUsers();
       flash('Eventos actualizados');
     } catch (err) { flash(err.message, 'err'); }

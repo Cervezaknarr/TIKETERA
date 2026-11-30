@@ -6,6 +6,8 @@ const Purchase = require("../models/Purchase");
 const StaffEvent = require("../models/StaffEvent");
 const { sequelize } = require("../config/database");
 const { parseLotInput, withLots } = require("../utils/lots");
+const { isParking, parseDoorPrice } = require("../utils/parking");
+const ParkingScan = require("../models/ParkingScan");
 const { audit } = require("../utils/audit");
 
 const EVENT_STATUSES = ["draft", "published", "cancelled"];
@@ -111,6 +113,8 @@ const createEvent = async (req, res) => {
     }
     const organizer = await parseOrganizer(req.body.organizerId);
     if (organizer.error) return res.status(400).json({ success: false, message: organizer.error });
+    const door = parseDoorPrice(req.body.parkingDoorPrice);
+    if (door.error) return res.status(400).json({ success: false, message: door.error });
 
     // Lotes: la lista nueva, o el precio y cupo únicos del formato anterior
     let lotsInput = req.body.lots;
@@ -129,6 +133,12 @@ const createEvent = async (req, res) => {
       const { error, data } = parseLotInput(input || {});
       if (error) return res.status(400).json({ success: false, message: error });
       lotsData.push(data);
+    }
+    if (lotsData.every(isParking)) {
+      return res.status(400).json({
+        success: false,
+        message: "El evento necesita al menos un lote de entradas",
+      });
     }
     const names = lotsData.map((l) => l.name.toLowerCase());
     if (new Set(names).size !== names.length) {
@@ -152,6 +162,7 @@ const createEvent = async (req, res) => {
           organizerId: organizer.organizerId ?? null,
           status,
           unlisted: req.body.unlisted === true,
+          parkingDoorPrice: door.parkingDoorPrice ?? null,
           userId: req.user.id, // El userId viene del middleware de autenticación
         },
         { transaction }
@@ -337,6 +348,8 @@ const updateEvent = async (req, res) => {
     if (organizer.error) return res.status(400).json({ success: false, message: organizer.error });
     const map = parseMapQuery(req.body.mapQuery);
     if (map.error) return res.status(400).json({ success: false, message: map.error });
+    const door = parseDoorPrice(req.body.parkingDoorPrice);
+    if (door.error) return res.status(400).json({ success: false, message: door.error });
 
     // Solo actualizar los campos proporcionados
     if (title !== undefined) event.title = title.trim();
@@ -347,6 +360,12 @@ const updateEvent = async (req, res) => {
     if (imageUrl !== undefined) event.imageUrl = imageUrl || null;
     if (status !== undefined) event.status = status;
     if (req.body.unlisted !== undefined) event.unlisted = req.body.unlisted;
+    if (
+      door.parkingDoorPrice !== undefined &&
+      door.parkingDoorPrice !== (event.parkingDoorPrice === null ? null : Number(event.parkingDoorPrice))
+    ) {
+      event.parkingDoorPrice = door.parkingDoorPrice;
+    }
     if (organizer.organizerId !== undefined) event.organizerId = organizer.organizerId;
     if (age.minAge !== undefined) {
       event.minAge = age.minAge;
@@ -357,7 +376,7 @@ const updateEvent = async (req, res) => {
     const changed = event.changed() || [];
     const details = {};
     for (const key of changed) {
-      if (["status", "organizerId", "minAge", "unlisted"].includes(key)) {
+      if (["status", "organizerId", "minAge", "unlisted", "parkingDoorPrice"].includes(key)) {
         details[key] = { from: event.previous(key) ?? null, to: event.get(key) ?? null };
       } else if (key !== "adultsOnly" && key !== "slug") {
         details[key] = true;
@@ -434,6 +453,7 @@ const deleteEvent = async (req, res) => {
     await sequelize.transaction(async (transaction) => {
       await Lot.destroy({ where: { eventId: event.id }, transaction });
       await StaffEvent.destroy({ where: { eventId: event.id }, transaction });
+      await ParkingScan.destroy({ where: { eventId: event.id }, transaction });
       await event.destroy({ transaction });
     });
     await audit(req, { action: "EVENT_DELETE", entityType: "Event", entityId: event.id, eventId: event.id });

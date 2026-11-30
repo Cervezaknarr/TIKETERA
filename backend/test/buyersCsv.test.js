@@ -19,7 +19,7 @@ before(h.start);
 after(h.stop);
 
 const HEADER_LINE =
-  '"Codigo";"Lote";"Estado entrada";"Ingreso";"Comprador";"Email";"Estado compra";"Fecha compra"';
+  '"Codigo";"Lote";"Estado entrada";"Ingreso";"Comprador";"Email";"Estado compra";"Fecha compra";"Tipo";"Titular";"Patente"';
 const BOM = "﻿";
 
 const exportUrl = (event, query = "") => `/api/purchases/event/${event.id}/export${query}`;
@@ -82,6 +82,7 @@ const seed = async (event, count, { tickets = () => 1, data = () => ({}) } = {})
             quoted([
               t.code, t.lotName || p.lotName || "", stateOf[t.status], t.usedAt ? argentina(t.usedAt) : "",
               p.buyerName, p.buyerEmail, purchaseState[p.status], argentina(p.createdAt),
+              "Entrada", "", "",
             ])
           )
       );

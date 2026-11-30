@@ -10,6 +10,13 @@ const StaffEvent = sequelize.define(
     id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
     userId: { type: DataTypes.UUID, allowNull: false },
     eventId: { type: DataTypes.UUID, allowNull: false },
+    // Qué puede controlar en ese evento: la puerta (entradas), el estacionamiento o las dos
+    access: {
+      type: DataTypes.STRING(10),
+      allowNull: false,
+      defaultValue: "door",
+      validate: { isIn: [["door", "parking", "both"]] },
+    },
   },
   { indexes: [{ unique: true, fields: ["userId", "eventId"] }, { fields: ["eventId"] }] }
 );

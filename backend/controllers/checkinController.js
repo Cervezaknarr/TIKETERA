@@ -3,9 +3,10 @@ const Event = require("../models/Event");
 const Purchase = require("../models/Purchase");
 const Ticket = require("../models/Ticket");
 const Scan = require("../models/Scan");
+const ParkingPass = require("../models/ParkingPass");
 const { sequelize } = require("../config/database");
 const { normalizeTicketCode } = require("../utils/ticketCode");
-const { eventIdsOfStaff } = require("../utils/staffEvents");
+const { accessByEvent, areasOf } = require("../utils/staffEvents");
 const { auditBulk } = require("../utils/audit");
 const { recordTicketUse } = require("../utils/salesTotals");
 
@@ -197,9 +198,16 @@ const syncCheckin = async (req, res) => {
           details: { scanId: scan.id, scanResult: result, deviceId: deviceId.slice(0, 64) },
         });
       }
+      // ¿Es un estacionamiento? No habilita el ingreso y no se toca: solo se avisa.
+      // Se calcula también en los reenvíos
+      const code = result === "invalid" ? normalizeTicketCode(scan.code) : null;
+      const isParkingCode = code
+        ? (await ParkingPass.count({ where: { code, eventId } })) > 0
+        : false;
       results.push({
         id: scan.id,
         result,
+        ...(isParkingCode ? { reason: "parking_pass" } : {}),
         ticket: ticket
           ? {
               code: ticket.code,
@@ -298,22 +306,33 @@ const getCheckinStats = async (req, res) => {
 
 /**
  * @desc    Eventos publicados donde quien consulta puede escanear: todos para el admin;
- *          los suyos para el organizador; los asignados para el staff
+ *          los suyos para el organizador; los asignados para el staff. `access` dice qué
+ *          puede controlar en cada uno: { door, parking }
  * @route   GET /api/checkin/my-events
  * @access  Staff/Organizador/Admin
  */
 const getMyEvents = async (req, res) => {
   try {
     const where = { status: "published" };
+    let assigned = null; // solo staff: { eventId: access }
     if (req.user.role === "organizer") where.organizerId = req.user.id;
-    else if (req.user.role === "staff") where.id = await eventIdsOfStaff(req.user.id);
+    else if (req.user.role === "staff") {
+      assigned = (await accessByEvent([req.user.id]))[req.user.id] || {};
+      where.id = Object.keys(assigned);
+    }
 
     const events = await Event.findAll({
       where,
       attributes: ["id", "title", "date", "slug"],
       order: [["date", "ASC"]],
     });
-    res.json({ success: true, events });
+    res.json({
+      success: true,
+      events: events.map((event) => ({
+        ...event.toJSON(),
+        access: assigned ? areasOf(assigned[event.id]) : { door: true, parking: true },
+      })),
+    });
   } catch (error) {
     console.error(error);
     res.status(500).json({ success: false, message: "Error al obtener los eventos" });

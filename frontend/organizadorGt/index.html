@@ -83,13 +83,32 @@ async function viewEvents() {
       <h3>${esc(e.title)}
         ${e.status !== 'published' ? '<span class="tag">No publicado</span>' : ''}
         ${e.salesPaused ? '<span class="tag failed">Ventas pausadas</span>' : ''}</h3>
+      ${e.tokenExpiry && e.tokenExpiry.daysLeft <= EXPIRY_WARNING_DAYS ? `<p>Token de cobro: ${tokenExpiryHtml(e.tokenExpiry)}</p>` : ''}
       <p class="muted">📅 ${esc(when(e.date))} · 📍 ${esc(e.location)}<br>
         Disponibles: <b>${e.ticketsAvailable}</b>${stats[i] ? ` · Ingresaron: <b>${stats[i].admitted} / ${stats[i].total}</b>` : ''}</p>
+      ${hasParking(e) ? `<form class="parking-price" onsubmit="saveParkingPrice(event, '${e.id}')">
+        <label for="park_${e.id}">Precio del estacionamiento en puerta</label>
+        <div class="row">
+          <input id="park_${e.id}" type="number" min="0.01" step="0.01" placeholder="Sin aviso" value="${e.parkingDoorPrice || ''}">
+          <button class="ghost">Guardar precio</button>
+        </div>
+        <p class="muted">Aviso para quien compra estacionamiento: lo que sale en puerta sin reserva previa, si queda lugar. El sistema no lo cobra.</p>
+      </form>` : ''}
       <button onclick="go('buyers','${e.id}')">Compradores</button>
       <button class="ghost" onclick="go('staff','${e.id}')">Staff</button>
       <button class="ghost" onclick="go('payments','${e.id}')">Pagos</button>
       ${e.status === 'published' ? `<a class="ghost-link" href="/e/${esc(e.slug)}" target="_blank" rel="noopener">Ver página</a>` : ''}
     </div>`).join('');
+}
+
+// Precio informativo en puerta. Vacío = no se muestra
+async function saveParkingPrice(ev, eventId) {
+  ev.preventDefault();
+  const value = $('park_' + eventId).value;
+  try {
+    await api(`/organizer/events/${eventId}/parking-price`, { method: 'PUT', auth: true, body: { parkingDoorPrice: value ? Number(value) : null } });
+    flash(value ? 'Precio en puerta guardado' : 'Se quitó el aviso del precio en puerta');
+  } catch (err) { flash(err.message, 'err'); }
 }
 
 // ---------- Compradores ----------
@@ -129,6 +148,7 @@ async function viewStaff(eventId) {
       </div>
       <label>Contraseña (mínimo 8 caracteres)</label>
       <input id="uPass" type="text" required minlength="8" autocomplete="new-password">
+      ${hasParking(event) ? `<label for="uAccess">Qué controla en este evento</label>${accessSelect('id="uAccess"')}` : ''}
       ${myEvents.length > 1 ? `<label>También en estos eventos</label>
       <div class="check-list">${myEvents.filter(e => e.id !== eventId).map(e => `
         <label class="check-item"><input type="checkbox" name="uEv" value="${e.id}"><span>${esc(e.title)}</span></label>`).join('')}</div>` : ''}
@@ -137,11 +157,12 @@ async function viewStaff(eventId) {
   </div>
   <div class="card table-wrap">
     ${users.length ? `<table>
-      <thead><tr><th>Nombre</th><th>Email</th><th></th></tr></thead>
+      <thead><tr><th>Nombre</th><th>Email</th>${hasParking(event) ? '<th>Controla</th>' : ''}<th></th></tr></thead>
       <tbody>${users.map(u => `
         <tr>
           <td><b>${esc(u.name)}</b></td>
           <td class="muted">${esc(u.email)}${u.eventIds.length > 1 ? `<br><small>También en: ${esc(u.eventIds.filter(id => id !== eventId).map(id => (eventById(id) || { title: 'otro evento' }).title).join(', '))}</small>` : ''}</td>
+          ${hasParking(event) ? `<td>${accessSelect(`aria-label="Qué controla ${esc(u.name)}" onchange="saveStaffAccess('${eventId}', '${u.id}', this.value)"`, (u.eventAccess || {})[eventId])}</td>` : ''}
           <td style="white-space:nowrap">
             <button class="ghost" onclick="resetStaffPassword('${eventId}', '${u.id}', this.dataset.name)" data-name="${esc(u.name)}">Cambiar contraseña</button>
             <button class="ghost danger" onclick="deleteStaff('${eventId}', '${u.id}', this.dataset.name)" data-name="${esc(u.name)}">${u.eventIds.length > 1 ? 'Quitar del evento' : 'Borrar'}</button>
@@ -152,10 +173,21 @@ async function viewStaff(eventId) {
   ${backBtn}`;
 }
 
+async function saveStaffAccess(eventId, id, access) {
+  try {
+    await api(`/organizer/events/${eventId}/staff/${id}`, { method: 'PUT', auth: true, body: { eventAccess: { [eventId]: access } } });
+    flash('Acceso actualizado');
+  } catch (err) {
+    await viewStaff(eventId); // el selector vuelve a lo guardado
+    flash(err.message, 'err');
+  }
+}
+
 async function submitStaff(ev, eventId) {
   ev.preventDefault();
+  const access = $('uAccess')?.value;
   try {
-    await api(`/organizer/events/${eventId}/staff`, { method: 'POST', auth: true, body: { name: $('uName').value, email: $('uEmail').value, password: $('uPass').value, eventIds: [...document.querySelectorAll('input[name=uEv]:checked')].map(i => i.value) } });
+    await api(`/organizer/events/${eventId}/staff`, { method: 'POST', auth: true, body: { name: $('uName').value, email: $('uEmail').value, password: $('uPass').value, eventIds: [...document.querySelectorAll('input[name=uEv]:checked')].map(i => i.value), ...(access ? { eventAccess: { [eventId]: access } } : {}) } });
     await viewStaff(eventId);
     flash('Staff agregado. Pasale el email y la contraseña por un medio privado.');
   } catch (err) { flash(err.message, 'err'); }
@@ -201,12 +233,13 @@ async function viewPayments(eventId) {
   <div class="card table-wrap" style="margin-bottom:14px">
     <h3>Mis cuentas de Mercado Pago</h3>
     ${d.provider !== 'mercadopago' ? `<p class="muted">La pasarela configurada es <b>${esc(d.provider)}</b>: las cuentas solo se usan con Mercado Pago.</p>` : ''}
-    ${d.accounts.length ? `<table>
-      <thead><tr><th>Cuenta</th><th>Token</th><th>Estado</th><th></th></tr></thead>
+    ${d.accounts.length ? `${tokenExpiryHelp}<table>
+      <thead><tr><th>Cuenta</th><th>Token</th><th>Vencimiento</th><th>Estado</th><th></th></tr></thead>
       <tbody>${d.accounts.map(a => `
         <tr>
           <td><b>${esc(a.name)}</b></td>
           <td class="muted">…${esc(a.tokenHint)}</td>
+          <td>${tokenExpiryCell(eventId, a, 'viewPayments')}</td>
           <td>${a.active ? '<span class="tag completed">Activa</span>' : '<span class="tag">Inactiva</span>'}</td>
           <td style="white-space:nowrap">
             ${a.active ? '' : `<button class="ghost" ${d.salesPaused || !active ? '' : 'disabled title="Pausá las ventas para cambiar de cuenta"'} onclick="activateAccount('${eventId}', '${a.id}', this.dataset.name)" data-name="${esc(a.name)}">Activar</button>
@@ -223,6 +256,7 @@ async function viewPayments(eventId) {
     <form onsubmit="submitAccount(event, '${eventId}')">
       <label>Nombre (para reconocerla)</label><input id="aName" required maxlength="60" placeholder="Mi cuenta">
       <label>Access Token de producción</label><input id="aToken" type="password" required autocomplete="off">
+      <label for="aExpires">Vence el (opcional)</label><input id="aExpires" type="date">
       <p><button ${d.keyConfigured ? '' : 'disabled'}>Agregar cuenta</button></p>
     </form>
   </div>
@@ -232,7 +266,8 @@ async function viewPayments(eventId) {
 async function submitAccount(ev, eventId) {
   ev.preventDefault();
   try {
-    await api(`/organizer/events/${eventId}/payments/accounts`, { method: 'POST', auth: true, body: { name: $('aName').value, accessToken: $('aToken').value } });
+    const expiresOn = $('aExpires')?.value;
+    await api(`/organizer/events/${eventId}/payments/accounts`, { method: 'POST', auth: true, body: { name: $('aName').value, accessToken: $('aToken').value, ...(expiresOn ? { expiresOn } : {}) } });
     await viewPayments(eventId);
     flash('Cuenta agregada. Todavía no cobra: activala cuando quieras usarla.');
   } catch (err) { flash(err.message, 'err'); }

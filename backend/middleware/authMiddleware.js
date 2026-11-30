@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const Event = require("../models/Event");
-const { isAssigned } = require("../utils/staffEvents");
+const { accessOf, areasOf } = require("../utils/staffEvents");
 const { audit } = require("../utils/audit");
 require("dotenv").config();
 
@@ -113,28 +113,30 @@ const staff = (req, res, next) => {
 };
 
 /**
- * ¿Puede este usuario escanear entradas del evento? El admin sí en todos; el
- * organizador solo en sus eventos y el staff solo en los que tiene asignados
+ * ¿Puede este usuario controlar esa zona del evento ("door" = entradas, "parking" =
+ * estacionamiento)? El admin sí en todos; el organizador solo en sus eventos y el staff solo
+ * en los que tiene asignados y con el acceso que le dieron
  */
-const canScanEvent = async (user, event) => {
+const canScanEvent = async (user, event, area = "door") => {
   if (user.role === "admin") return true;
   if (user.role === "organizer") return event.organizerId === user.id;
-  if (user.role === "staff") return isAssigned(user.id, event.id);
+  if (user.role === "staff") return areasOf(await accessOf(user.id, event.id))[area] === true;
   return false;
 };
 
 /**
- * Middleware para rutas con :eventId donde se escanea (check-in): responde 404 si el
- * evento no existe y 403 si el usuario no puede escanear ahí
+ * Middleware para rutas con :eventId donde se escanea (check-in) en una zona: responde 404 si
+ * el evento no existe y 403 si el usuario no puede controlarla
  * Debe usarse después de protect y staff
+ * @param {"door"|"parking"} area
  */
-const scanAccess = async (req, res, next) => {
+const scanAccess = (area) => async (req, res, next) => {
   try {
     const event = await Event.findByPk(req.params.eventId);
     if (!event) {
       return res.status(404).json({ success: false, message: "Evento no encontrado" });
     }
-    if (!(await canScanEvent(req.user, event))) return forbidden(req, res);
+    if (!(await canScanEvent(req.user, event, area))) return forbidden(req, res);
     req.managedEvent = event;
     next();
   } catch (error) {

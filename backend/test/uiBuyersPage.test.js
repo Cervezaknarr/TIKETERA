@@ -13,7 +13,7 @@ const assert = require("node:assert/strict");
 const PANELS = ["adminGt", "organizadorGt"];
 const STATS = "GET /purchases/event/e1/stats";
 const LIST = "POST /purchases/event/e1/list";
-const EXPORT = "GET /purchases/event/e1/export";
+const EXPORT = "POST /purchases/event/e1/export";
 const FILTERS = { completed: "Pagadas", all: "Todas", pending: "Pendientes", failed: "Rechazadas", refunded: "Devueltas" };
 
 // ---------- Datos de ejemplo ----------
@@ -147,7 +147,7 @@ test("estructura de referencia: formulario, etiquetas, atributos del buscador y 
   assert.ok(!("placeholder" in search));
   assert.equal(env.el("bForm").attrs.method, "post");
   assert.equal(env.el("bForm").attrs.role, "search");
-  assert.match(html, /<label for="bSearch">Buscar por nombre, email, lote o código<\/label>/);
+  assert.match(html, /<label for="bSearch">Buscar por nombre, email, lote, código o patente<\/label>/);
   assert.match(html, /<label for="bFilter">Estado<\/label>/);
   assert.deepEqual([...env.html("bFilter").matchAll(/<option value="(\w+)">([^<]+)</g)].map((m) => [m[1], m[2]]),
     Object.entries(FILTERS));
@@ -157,7 +157,7 @@ test("estructura de referencia: formulario, etiquetas, atributos del buscador y 
   assert.equal(env.el("bExportError").attrs.role, "alert");
   assert.equal(env.el("bStatsWarn").attrs.role, "alert");
   assert.equal(env.el("bPager").attrs["aria-label"], "Páginas de compras");
-  assert.match(html, /El CSV incluye todas las compras del evento, sin importar el filtro ni la búsqueda\./);
+  assert.match(html, /El CSV incluye todas las compras de la lista \(todas las páginas\) con los filtros y la búsqueda aplicados\./);
   const order = ["bRefresh", "bStats", "bSearch", "bForm", "bFilter", "bExport", "bList", "bPrev", "bNext"]
     .filter((id) => id !== "bForm").map((id) => html.indexOf(`id="${id}"`));
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "orden de tabulación");
@@ -793,7 +793,7 @@ test("reenviar mail y copiar link no vuelven a pedir ni la lista ni las estadís
 // Exportar CSV
 // =====================================================================================
 for (const panel of PANELS) {
-  test(`${panel}: exportar usa /export con Authorization, sin filtro ni búsqueda, y baja el Blob`, async () => {
+  test(`${panel}: exportar usa /export con Authorization y los filtros aplicados (no en la URL), y baja el Blob`, async () => {
     const slow = deferred();
     const env = await screen({ panel, routes: { [EXPORT]: () => slow.promise } });
     await env.filter("pending");
@@ -806,10 +806,10 @@ for (const panel of PANELS) {
     await env.click("bExport");
     assert.equal(env.calls.length, before + 1, "doble clic: un solo pedido");
     const call = env.calls.at(-1);
-    assert.equal(call.method, "GET");
+    assert.equal(call.method, "POST");
     assert.equal(call.url, "/purchases/event/e1/export");
-    assert.equal(call.body, undefined);
-    assert.deepEqual({ ...call.headers }, { Authorization: "Bearer tok-secreto" });
+    assert.deepEqual(call.body, { status: "pending", q: "zzz" }, "filtros aplicados, sin la página");
+    assert.deepEqual({ ...call.headers }, { Authorization: "Bearer tok-secreto", "Content-Type": "application/json" });
     assert.equal(env.text("bExport"), "Preparando CSV…");
     assert.equal(env.text("bExportStatus"), "Preparando CSV…");
     assert.equal(env.el("bExport").attrs["aria-disabled"], "true");
@@ -817,7 +817,7 @@ for (const panel of PANELS) {
     slow.resolve({ blob: "CONTENIDO" });
     await flush();
     assert.deepEqual(env.blobs, ["CONTENIDO"]);
-    assert.deepEqual(env.downloads, [{ href: "blob:1", download: "compradores-Fiesta_de_Primavera.csv" }]);
+    assert.deepEqual(env.downloads, [{ href: "blob:1", download: "compradores-Fiesta_de_Primavera-pendientes-busqueda.csv" }]);
     assert.doesNotMatch(env.downloads[0].href, /tok-secreto/);
     assert.equal(env.text("bExport"), "Exportar CSV");
     assert.equal(env.text("bExportStatus"), "CSV descargado.");
@@ -1115,7 +1115,7 @@ describe("servidor real: paginar, buscar, anular y exportar desde los paneles", 
     });
   }
 
-  test("exportar baja el mismo CSV que entrega la API, con todas las compras pagadas del evento", async () => {
+  test("exportar baja el mismo CSV que entrega la API para los filtros aplicados", async () => {
     const env = await open("organizadorGt");
     await env.type("Comprador 07");
     await env.submit();
@@ -1123,10 +1123,15 @@ describe("servidor real: paginar, buscar, anular y exportar desde los paneles", 
     await env.click("bExport");
     await settle(env, () => env.downloads.length === 1);
     const csv = await env.blobs[0].text();
-    const direct = await (await h.request("GET", `/api/purchases/event/${event.id}/export`, { token: h.tokens.admin })).text();
+    const direct = await (
+      await h.request("POST", `/api/purchases/event/${event.id}/export`, {
+        token: h.tokens.admin,
+        body: { status: "completed", q: "Comprador 07" },
+      })
+    ).text();
     assert.equal(csv, direct);
-    assert.equal(csv.split("\r\n").length, 22, "cabecera + 21 entradas, sin importar la búsqueda");
-    assert.equal(env.downloads[0].download, "compradores-Fiesta_Real.csv");
+    assert.equal(csv.split("\r\n").length, 2, "cabecera + la entrada buscada");
+    assert.equal(env.downloads[0].download, "compradores-Fiesta_Real-pagadas-busqueda.csv");
   });
 
   test("anular desde el panel la única fila de la página 2: vuelve a la 1 y cambian los números", async () => {

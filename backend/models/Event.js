@@ -96,6 +96,11 @@ const Event = sequelize.define("Event", {
     type: DataTypes.ENUM("draft", "published", "cancelled"),
     defaultValue: "published",
   },
+  // Precio del estacionamiento en puerta, sin reserva previa. Solo se muestra: no se cobra
+  parkingDoorPrice: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
   // No listado: se vende igual, pero no aparece en el listado público; solo se entra con
   // su link (/e/<slug>). No es privado: quien conozca el link lo ve
   unlisted: {

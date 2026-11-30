@@ -858,3 +858,95 @@ Orden: (PC.01 ‖ PC.02) → PC.03 → PC.04 → PC.05 → PC.06 → PC.07 → P
 - **Agente:** documentador · **Dependencias:** PC.13 · **Estado:** hecha (2026-11-25), sin commit; pendiente de revisor-docs. `MEMORIA.md` (sección «Totalizadores guardados y «Compradores» paginado» y viñetas reescritas) y `CLAUDE.md` (viñeta Compradores, regla de totalizadores, comandos `seed:demo` y `totals:check`). Correcciones de revisor-docs aplicadas en `docs/demo-local.md`, `docs/api.md`, `docs/postgres-totalizadores.md` (§7 y §9) y en `MEMORIA.md`/`CLAUDE.md`.
 - **Descripción:** `MEMORIA.md` (sección nueva: totalizadores, puntos de escritura, reconstrucción, `totals:check`, rechequeo post-deploy, API nueva, nota de despliegue de PC.02, prueba local de PC.11) y `CLAUDE.md` (viñetas de Organizador y Estadísticas de Compradores; comandos `seed:demo` y `totals:check`). No pisar cambios ajenos sin commitear. Luego `revisor-docs`.
 - **Aceptación:** `revisor-docs` confirma que coincide con el código.
+
+---
+
+## Estacionamiento (EC.xx) — 2026-11-30
+
+Plan: `PLAN.md` > «Estacionamiento». Rama nueva, sin merge ni PR; push solo cuando el usuario lo pida.
+Antes de cerrar cada tarea `[SEGURIDAD]`, avisar al usuario y esperar su aprobación.
+Orden: EC.00 → EC.01 → EC.02 → EC.03 → EC.04 → (EC.05 ‖ EC.06 ‖ EC.07) → EC.08 → EC.09 → (EC.10 ‖ EC.11) → EC.12 → EC.13 → EC.14.
+
+### EC.00 — Cerrar el trabajo previo
+- **Agente:** usuario / devops · **Dependencias:** — · **Estado:** hecha (2026-11-30): PC.xx commiteado en `compradores-paginado` (e5a48a8, local, 556 tests); rama `estacionamiento` creada desde ahí
+- **Descripción:** decidir cómo se commitea ES.xx y PC.xx (commiteada en `estacionamiento` y en los mismos archivos) y crear la rama de estacionamiento desde ese punto.
+- **Aceptación:** rama creada con PC.xx incluido y suite en verde.
+
+### EC.01 — Diseño de interfaz
+- **Agente:** disenador-ux · **Dependencias:** EC.00 · **Estado:** hecha sin wireframes previos: diseño anotado en `docs/ux/estacionamiento.md`
+- **Descripción:** wireframes y estilos de EC-5 en `docs/ux/`: compra con datos por vehículo, tarjeta de mis entradas y email, alta de lote y permiso de staff, escáner en dos modos con todos sus resultados, sección de Compradores. Celular primero.
+- **Aceptación:** cubre errores de patente y nombre, agotado, compra solo de estacionamiento, y modos distinguibles sin depender solo del color.
+
+### EC.02 — Modelos y esquema [MODELO] [SEGURIDAD]
+- **Agente:** dba · **Dependencias:** EC.00 · **Estado:** hecha, commiteada en `estacionamiento`; arranque sobre base anterior en Postgres queda para EC.12 [SEGURIDAD: falta aprobación]
+- **Descripción:** columnas y tablas de EC-2; `Purchase.quantity` con `min: 0`; borrado de evento limpia lo nuevo.
+- **Aceptación:** base nueva en SQLite arranca; base creada con el código anterior arranca con `alter` en Postgres o queda anotado para EC.12; filas existentes quedan `ticket` / `door`.
+
+### EC.03 — Lotes de estacionamiento y precio en puerta [SEGURIDAD]
+- **Agente:** dev-backend · **Dependencias:** EC.02 · **Estado:** hecha, con tests, commiteada en `estacionamiento` [SEGURIDAD: falta aprobación]
+- **Descripción:** `kind` en alta de evento y lote (inmutable), `parkingDoorPrice`, `tiers.js` sin estacionamiento, `withLots` (cupo del evento sin estacionamiento), packs que lo rechazan, borrado de lotes mirando `PurchaseItem`, al menos un lote de entradas, ruta `PUT /api/organizer/events/:eventId/parking-price`.
+- **Aceptación:** tests: un estacionamiento entre dos entradas encadenadas no cambia su bloqueo; nunca sale `locked`; evento con entradas agotadas y estacionamiento libre figura agotado; el organizador cambia el precio en puerta solo en sus eventos (ajeno y staff 403), valores inválidos 400, cambio auditado.
+
+### EC.04 — Compra, emisión y anulación [SEGURIDAD]
+- **Agente:** dev-backend · **Dependencias:** EC.03 · **Estado:** hecha, con tests, commiteada en `estacionamiento` [SEGURIDAD: falta aprobación]. El email con QR no tiene test ni envío real
+- **Descripción:** `parking` en el checkout con validación y normalización, tope propio (`MAX_PARKING_PER_PURCHASE` en `.env.example`), pases `pending`, activación en el webhook (**sin crear `Ticket`**), pago tardío, anulación, «mis entradas» y email. Totalizadores según EC-3, incluida reconstrucción, rechequeo y `ParkingPass` en la detección de desactualizados.
+- **Aceptación:** tests: compra solo estacionamiento, mixta y por encima de cada tope; no crea `Ticket`; webhook repetido no duplica; vencida libera cupo; tardía activa o avisa sin cupo; anulación; `totals:check` sin diferencias.
+
+### EC.05 — Permisos y escáner (API) [SEGURIDAD]
+- **Agente:** dev-backend · **Dependencias:** EC.04 · **Estado:** hecha, con tests, commiteada en `estacionamiento` [SEGURIDAD: falta aprobación]. Doble escaneo simultáneo solo probado en secuencia (EC.12)
+- **Descripción:** `access` en el alta y edición de staff (admin y organizador; el organizador solo en sus eventos), `scanAccess` por acceso, rutas `parking/sync|stats|search`, `reason` en modo equivocado, `recordParkingUse`.
+- **Aceptación:** tests: cada permiso contra cada ruta (403 donde corresponde), staff existente sigue en puerta, doble escaneo simultáneo admite una vez, `pending` y `void` rechazados, modo equivocado no consume, la puerta no recibe datos de estacionamiento.
+
+### EC.06 — Compradores, CSV y corrección de datos (API) [SEGURIDAD]
+- **Agente:** dev-backend · **Dependencias:** EC.04 · **Estado:** hecha, con tests, commiteada en `estacionamiento` [SEGURIDAD: falta aprobación]
+- **Descripción:** pases en la lista, búsqueda por patente, nombre y código, columnas del CSV, `kind` en los lotes de `/stats`, `PUT .../parking/:passId` auditado.
+- **Aceptación:** tests de permisos (organizador ajeno 403), búsqueda parametrizada, CSV seguro ante fórmulas, auditoría sin datos personales.
+
+### EC.07 — Compra pública y mis entradas
+- **Agente:** dev-frontend · **Dependencias:** EC.01, EC.04 · **Estado:** hecha; recorrida en Chromium headless a 360 px
+- **Descripción:** EC-5 en `index.html`: selección, datos por vehículo, leyenda, mis entradas, «Desde $» y «Agotado» sin estacionamiento, textos de cantidad que no cuenten estacionamientos como entradas.
+- **Aceptación:** comprar los tres casos en el navegador a 360 px; una compra solo de estacionamiento muestra su QR.
+
+### EC.08 — Paneles y escáner
+- **Agente:** dev-frontend · **Dependencias:** EC.05, EC.06, EC.07 · **Estado:** hecha; recorrida en Chromium headless (admin, organizador y staff de cada acceso)
+- **Descripción:** alta de lote, precio en puerta (admin y organizador), permiso de staff, Compradores con sección propia (sin sumar a vendidas ni ingresaron), corrección de datos, escáner en dos modos.
+- **Aceptación:** recorrido en navegador con admin, organizador y staff de cada permiso.
+
+### EC.09 — Demo local
+- **Agente:** devops · **Dependencias:** EC.08 · **Estado:** hecha: demo cargada en base nueva, `totals:check` sin diferencias dentro del script
+- **Descripción:** sumar a `seed:demo` un lote de estacionamiento, compras y staff de cada permiso; `docs/demo-local.md`; indicar la base nueva para `levantar.sh`.
+- **Aceptación:** la demo carga en base nueva y `totals:check` no informa diferencias.
+
+### EC.10 — Verificación [SEGURIDAD]
+- **Agente:** tester · **Dependencias:** EC.09 · **Estado:** en curso: suite completa y recorrido headless; falta cámara en celular real
+- **Descripción:** suite completa, tests de interfaz y recorrido de punta a punta contra EC-3 y EC-4; cámara en celular real si hay https.
+- **Aceptación:** suite en verde y checklist anotada con lo probado y lo que no.
+
+### EC.11 — Revisión del diff [SEGURIDAD]
+- **Agente:** revisor · **Dependencias:** EC.09 · **Estado:** pendiente: solo autorrevisión de quien programó; falta el revisor [SEGURIDAD]
+- **Descripción:** ningún camino crea un `Ticket` de estacionamiento; permisos en el backend; transacciones y orden de bloqueos; datos personales fuera de logs, auditoría y respuestas de la puerta.
+- **Aceptación:** sin observaciones bloqueantes.
+
+### EC.12 — Ensayo en Postgres (lo corre el usuario)
+- **Agente:** tester / devops · **Dependencias:** EC.10, EC.11 · **Estado:** pendiente
+- **Descripción:** arranque con `alter` sobre una base de la versión anterior, compras y escaneos simultáneos, `totals:check`, y ensayo de la reversión de EC-7.
+- **Aceptación:** resultados anotados, o «pendiente del usuario» con el guion.
+
+### EC.13 — Documentación y nota de despliegue
+- **Agente:** documentador, luego revisor-docs · **Dependencias:** EC.11 · **Estado:** hecha sin revisor-docs: `docs/estacionamiento.md`, `CLAUDE.md`, `MEMORIA.md`
+- **Descripción:** `CLAUDE.md`, `MEMORIA.md`, `docs/api.md`, `docs/datos.md`, despliegue y reversión.
+- **Aceptación:** `revisor-docs` confirma que coincide con el código.
+
+### EC.14 — Aprobación y despliegue
+- **Agente:** usuario · **Dependencias:** EC.12, EC.13 · **Estado:** pendiente
+- **Descripción:** aprobar las tareas `[SEGURIDAD]` y decidir cuándo desplegar (EC-7).
+- **Aceptación:** aprobación anotada.
+
+---
+
+## Vencimiento de tokens de cobro (TV.xx) — 2026-11-30
+
+### TV.01 — Contador de vencimiento de los tokens de Mercado Pago [SEGURIDAD] [MODELO]
+- **Agente:** dev-backend / dev-frontend · **Dependencias:** rama `estacionamiento` (mismos archivos de paneles y organizador) · **Estado:** hecha, con tests, commiteada en `estacionamiento` [SEGURIDAD: falta aprobación y revisión independiente]
+- **Descripción:** `PaymentAccount.expiresOn`, `tokenExpiry`, ruta `PUT .../accounts/:id/expiry` y contador en los paneles. Pedido del usuario el 2026-11-30.
+- **Aceptación:** el contador distingue fecha cargada de estimación; solo admin u organizador del evento cambian la fecha; el token nunca sale del servidor. Despliegue: necesita `DB_SYNC_ALTER=true`.

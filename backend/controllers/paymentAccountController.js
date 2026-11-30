@@ -2,7 +2,12 @@ const PaymentAccount = require("../models/PaymentAccount");
 const Purchase = require("../models/Purchase");
 const { sequelize } = require("../config/database");
 const { encrypt } = require("../utils/secrets");
-const { isSalesPaused, setSalesPaused } = require("../utils/paymentAccounts");
+const {
+  isSalesPaused,
+  setSalesPaused,
+  tokenExpiry,
+  parseExpiresOn,
+} = require("../utils/paymentAccounts");
 const { request } = require("../utils/payments/http");
 const { audit } = require("../utils/audit");
 
@@ -13,6 +18,8 @@ const present = (account) => ({
   active: account.active,
   tokenHint: account.tokenHint,
   createdAt: account.createdAt,
+  expiresOn: account.expiresOn || null, // la fecha cargada a mano
+  expiry: tokenExpiry(account), // la que se muestra en el contador
 });
 
 /**
@@ -40,7 +47,7 @@ const getPaymentStatus = async (req, res) => {
  * @desc    Agregar una cuenta (queda inactiva hasta que se active)
  * @route   POST /api/organizer/events/:eventId/payments/accounts
  * @access  Admin u organizador del evento
- * @body    { name, accessToken }
+ * @body    { name, accessToken, expiresOn? }  expiresOn = "YYYY-MM-DD", vencimiento del token
  */
 const createPaymentAccount = async (req, res) => {
   try {
@@ -53,6 +60,8 @@ const createPaymentAccount = async (req, res) => {
     if (accessToken.length < 20 || accessToken.length > 300 || /\s/.test(accessToken)) {
       return res.status(400).json({ success: false, message: "El access token no es válido" });
     }
+    const expiry = parseExpiresOn(req.body.expiresOn);
+    if (expiry.error) return res.status(400).json({ success: false, message: expiry.error });
     if (!process.env.PAYMENT_ACCOUNTS_KEY) {
       return res.status(500).json({
         success: false,
@@ -86,6 +95,7 @@ const createPaymentAccount = async (req, res) => {
           name,
           accessToken: encrypt(accessToken),
           tokenHint: accessToken.slice(-4),
+          expiresOn: expiry.expiresOn || null,
           eventId: req.managedEvent ? req.managedEvent.id : null,
         },
         { transaction }

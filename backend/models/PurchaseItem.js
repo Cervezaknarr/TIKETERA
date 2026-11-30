@@ -31,6 +31,13 @@ const PurchaseItem = sequelize.define("PurchaseItem", {
     type: DataTypes.DECIMAL(10, 2),
     allowNull: false,
   },
+  // Tipo del lote al comprar. Decide qué se emite aunque el lote cambie o se borre
+  kind: {
+    type: DataTypes.STRING(10),
+    allowNull: false,
+    defaultValue: "ticket",
+    validate: { isIn: [["ticket", "parking"]] },
+  },
   quantity: {
     type: DataTypes.INTEGER,
     allowNull: false,

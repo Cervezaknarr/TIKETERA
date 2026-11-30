@@ -280,6 +280,9 @@ Se reutilizan `.card`, `.toolbar`, `.ghost`, `.tag`, `.msg.err`, `.table-wrap`, 
 Clases nuevas: `.bl-update`, `.bl-toolbar`, `.bl-search`, `.bl-field`, `.bl-filter`, `.bl-hint`, `.bl-status`,
 `.bl-results`, `.bl-table` (en la `<table>`), `.bl-pager`, `.bl-page`.
 
+**Cambio del 2026-11-30:** el CSV de los paneles ahora respeta el estado, el tipo y la búsqueda aplicados (ver
+`docs/api.md`), y con estacionamiento la lista tiene su propia columna y un filtro «Mostrar».
+
 ```css
 /* Compradores: búsqueda, lista paginada y exportación */
 body.panel .bl-update { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }

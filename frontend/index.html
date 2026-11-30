@@ -43,7 +43,8 @@ const fmtWhen = d => new Date(d).toLocaleString('es-AR', { weekday: 'long', day:
 // ---------- Eventos ----------
 // Tarjeta del listado: portada (o la fecha como póster), título, fecha y lugar, y desde qué precio
 function eventCard(e) {
-  const free = e.lots.filter(lotBuyable).map(l => Number(l.price));
+  // «Desde $» y «Agotado» miran solo las entradas, no el estacionamiento
+  const free = e.lots.filter(l => !isParking(l) && lotBuyable(l)).map(l => Number(l.price));
   const soldOut = !free.length;
   const min = Math.min(...free);
   const price = soldOut ? '' : (free.some(p => p !== min) ? 'Desde ' : '') + money(min);
@@ -98,11 +99,13 @@ function datePoster(date) {
 // Dos pasos, como un carrito: 1) elegir cuántas entradas de cada tipo, 2) resumen con los
 // datos del comprador y un reloj. Una compra puede mezclar tipos (2 Generales y 3 VIP)
 const MAX_PER_PURCHASE = 10;   // el servidor aplica el mismo tope (MAX_TICKETS_PER_PURCHASE)
+const MAX_PARKING = 10;        // tope aparte para estacionamiento (MAX_PARKING_PER_PURCHASE)
 const CHECKOUT_MINUTES = 10;   // tiempo para completar los datos en el resumen
 let currentEvent = null;
 let cart = {};                 // lotId -> cantidad
 let packCart = {};             // packId -> cantidad de paquetes
 let checkoutTimer = null;
+let vehicles = {};             // lotId -> [{ holderName, plate }] cargados en el resumen
 
 const cartLines = () => (currentEvent ? currentEvent.lots : [])
   .filter(l => cart[l.id] > 0).map(l => ({ lot: l, quantity: cart[l.id] }));
@@ -117,6 +120,15 @@ const packLines = () => (currentEvent ? currentEvent.packs || [] : [])
     return { pack, lot, count: packCart[pack.id], quantity, unit, total: unit * quantity };
   });
 const cartCount = () => cartLines().reduce((n, x) => n + x.quantity, 0) + packLines().reduce((n, x) => n + x.quantity, 0);
+// El carrito mezcla entradas y estacionamientos: cada uno con su tope
+const parkingCount = () => cartLines().reduce((n, x) => n + (isParking(x.lot) ? x.quantity : 0), 0);
+const ticketCount = () => cartCount() - parkingCount();
+const maxFor = lot => isParking(lot) ? MAX_PARKING : MAX_PER_PURCHASE;
+const countFor = lot => isParking(lot) ? parkingCount() : ticketCount();
+const unitName = lot => isParking(lot) ? 'estacionamiento' : 'entrada';
+// Aclara que un lote o línea es de estacionamiento solo si su nombre no lo dice
+const needsParkingTag = x => isParking(x) && !/estacionamiento/i.test(x.name || x.lotName);
+const parkingNoticeHtml = e => `<p class="ev-parking-note" role="note"><b>${PARKING_NOT_INCLUDED}</b>${doorPriceNotice(e.parkingDoorPrice) ? ' ' + esc(doorPriceNotice(e.parkingDoorPrice)) : ''}</p>`;
 const cartTotal = () => cartLines().reduce((s, x) => s + x.lot.price * x.quantity, 0) + packLines().reduce((s, x) => s + x.total, 0);
 // Entradas de un lote ya elegidas, sueltas o dentro de paquetes (comparten el mismo cupo)
 const lotInCart = lotId => (cart[lotId] || 0) + (currentEvent.packs || [])
@@ -131,7 +143,7 @@ async function viewBuy(id) {
   // El admin puede pausar las ventas (por ejemplo al cambiar la cuenta de cobro)
   const paused = e.salesPaused || await api('/purchases/status').then(r => r.salesPaused).catch(() => false);
   // Si el evento cambió mientras tanto, la selección se ajusta a lo que hay
-  for (const l of e.lots) cart[l.id] = paused || l.locked ? 0 : Math.min(cart[l.id] || 0, l.ticketsAvailable, MAX_PER_PURCHASE);
+  for (const l of e.lots) cart[l.id] = paused || l.locked ? 0 : Math.min(cart[l.id] || 0, l.ticketsAvailable, maxFor(l));
   const packs = e.packs || [];
   for (const p of packs) {
     const lot = e.lots.find(l => l.id === p.lotId);
@@ -153,18 +165,18 @@ async function viewBuy(id) {
           ${soonTag}
         </span>
       </div>`;
-    const max = paused ? 0 : Math.min(l.ticketsAvailable, MAX_PER_PURCHASE);
+    const max = paused ? 0 : Math.min(l.ticketsAvailable, maxFor(l));
     return `
       <div class="ev-lot ${max < 1 ? 'sold' : ''} ${cart[l.id] > 0 ? 'on' : ''}">
         <span class="ev-lot-info">
           <span class="ev-lot-name">${esc(l.name)}</span>
-          <span class="ev-lot-price">${l.ticketsAvailable < 1 ? '<span class="ev-soldtag">Agotada</span>' : money(l.price)}</span>
+          <span class="ev-lot-price">${l.ticketsAvailable < 1 ? `<span class="ev-soldtag">${isParking(l) ? 'Agotado' : 'Agotada'}</span>` : money(l.price)}</span>
         </span>
         ${max < 1 ? '' : `<span class="ev-lot-qty"><span>Cantidad</span>
           <span class="ev-stepper" data-lot="${l.id}" data-max="${max}">
-            <button type="button" class="ev-step" aria-label="Quitar una entrada de ${esc(l.name)}" onclick="stepQty('${l.id}', -1)">−</button>
+            <button type="button" class="ev-step" aria-label="Quitar ${isParking(l) ? 'un' : 'una'} ${unitName(l)} de ${esc(l.name)}" onclick="stepQty('${l.id}', -1)">−</button>
             <output class="ev-qty" aria-live="polite">${cart[l.id] || 0}</output>
-            <button type="button" class="ev-step" aria-label="Agregar una entrada de ${esc(l.name)}" onclick="stepQty('${l.id}', 1)">+</button>
+            <button type="button" class="ev-step" aria-label="Agregar ${isParking(l) ? 'un' : 'una'} ${unitName(l)} de ${esc(l.name)}" onclick="stepQty('${l.id}', 1)">+</button>
           </span></span>`}
       </div>`;
   };
@@ -196,7 +208,9 @@ async function viewBuy(id) {
           </span></span>` : ''}
       </div>`;
   };
-  const anyFree = e.lots.some(lotBuyable);
+  const ticketLots = e.lots.filter(l => !isParking(l));
+  const parkingLots = e.lots.filter(isParking);
+  const anyFree = ticketLots.some(lotBuyable);
   $('view').innerHTML = `
   <div class="ev-hero ${e.imageUrl ? '' : 'no-cover'}">${e.imageUrl ? `<img src="${esc(e.imageUrl)}" alt="Portada de ${esc(e.title)}">` : datePoster(e.date)}</div>
   <div class="ev-layout with-map">
@@ -212,10 +226,13 @@ async function viewBuy(id) {
     <form class="ev-panel" onsubmit="goCheckout(event)">
       ${minePurchases()}
       <h2>Entradas</h2>
-      <div class="ev-lots">${e.lots.map(lotCard).join('')}</div>
+      <div class="ev-lots">${ticketLots.map(lotCard).join('')}</div>
       ${packs.length ? `<h3 class="ev-subtitle">Packs con descuento</h3>
       <div class="ev-lots">${packs.map(packCard).join('')}</div>` : ''}
       <p class="ev-note">${paused ? 'Las ventas están pausadas momentáneamente. Volvé a intentar en unos minutos.' : anyFree ? `Podés combinar tipos de entrada. Hasta ${MAX_PER_PURCHASE} por compra.` : 'Las entradas de este evento están agotadas.'}</p>
+      ${parkingLots.length ? `<h3 class="ev-subtitle">Estacionamiento</h3>
+      ${parkingNoticeHtml(e)}
+      <div class="ev-lots">${parkingLots.map(lotCard).join('')}</div>` : ''}
       <div class="ev-pay">
         <div class="ev-total"><small>Total</small><b id="bTotal"></b></div>
         <button class="ev-btn" id="bPay" disabled>Comprar</button>
@@ -233,12 +250,12 @@ function stepQty(lotId, delta) {
   if (lot.locked) return;
   const before = cart[lotId] || 0;
   const next = before + delta;
-  if (next < 0 || next > Math.min(lot.ticketsAvailable, MAX_PER_PURCHASE)) return;
-  if (delta > 0 && lotInCart(lotId) + delta > lot.ticketsAvailable) return flash(`Solo quedan ${lot.ticketsAvailable} entradas de ${lot.name}`, 'err');
+  if (next < 0 || next > Math.min(lot.ticketsAvailable, maxFor(lot))) return;
+  if (delta > 0 && lotInCart(lotId) + delta > lot.ticketsAvailable) return flash(`Solo quedan ${lot.ticketsAvailable} ${unitName(lot)}s de ${lot.name}`, 'err');
   cart[lotId] = next;
-  if (cartCount() > MAX_PER_PURCHASE) {
+  if (countFor(lot) > maxFor(lot)) {
     cart[lotId] = before;
-    flash(`Podés comprar hasta ${MAX_PER_PURCHASE} entradas por compra`, 'err');
+    flash(`Podés comprar hasta ${maxFor(lot)} ${unitName(lot)}s por compra`, 'err');
   } else flash('');
   updTotal();
 }
@@ -251,7 +268,7 @@ function stepPack(packId, delta) {
   const next = before + delta;
   if (next < 0) return;
   if (delta > 0) {
-    if (cartCount() + pack.quantity > MAX_PER_PURCHASE) return flash(`Podés comprar hasta ${MAX_PER_PURCHASE} entradas por compra`, 'err');
+    if (ticketCount() + pack.quantity > MAX_PER_PURCHASE) return flash(`Podés comprar hasta ${MAX_PER_PURCHASE} entradas por compra`, 'err');
     if (lotInCart(lot.id) + pack.quantity > lot.ticketsAvailable) return flash(`Solo quedan ${lot.ticketsAvailable} entradas de ${lot.name}`, 'err');
   }
   packCart[packId] = next;
@@ -266,22 +283,62 @@ function updTotal() {
     const [minus, plus] = st.querySelectorAll('button');
     st.querySelector('output').textContent = q;
     minus.disabled = q <= 0;
-    plus.disabled = cartCount() + pack.quantity > MAX_PER_PURCHASE || lotInCart(lot.id) + pack.quantity > lot.ticketsAvailable;
+    plus.disabled = ticketCount() + pack.quantity > MAX_PER_PURCHASE || lotInCart(lot.id) + pack.quantity > lot.ticketsAvailable;
     st.closest('.ev-lot').classList.toggle('on', q > 0);
   });
   document.querySelectorAll('.ev-stepper[data-lot]').forEach(st => {
     const q = cart[st.dataset.lot] || 0;
     const [minus, plus] = st.querySelectorAll('button');
+    const lot = currentEvent.lots.find(l => l.id === st.dataset.lot);
     st.querySelector('output').textContent = q;
     minus.disabled = q <= 0;
-    plus.disabled = q >= Number(st.dataset.max) || cartCount() >= MAX_PER_PURCHASE
-      || lotInCart(st.dataset.lot) >= currentEvent.lots.find(l => l.id === st.dataset.lot).ticketsAvailable;
+    plus.disabled = q >= Number(st.dataset.max) || countFor(lot) >= maxFor(lot)
+      || lotInCart(st.dataset.lot) >= lot.ticketsAvailable;
     st.closest('.ev-lot').classList.toggle('on', q > 0);
   });
   const n = cartCount();
   $('bTotal').textContent = n ? money(cartTotal()) : '';
   $('bPay').disabled = !n;
-  $('bPay').textContent = n ? `Comprar ${n} entrada${n > 1 ? 's' : ''}` : 'Comprar';
+  // Con estacionamiento el detalle no entra en el botón en un celular: va sin él
+  $('bPay').textContent = n && !parkingCount() ? `Comprar ${cartSummary(n, 0)}` : 'Comprar';
+}
+// "2 entradas y 1 estacionamiento"
+function cartSummary(tickets, parking) {
+  return [
+    tickets ? `${tickets} entrada${tickets > 1 ? 's' : ''}` : '',
+    parking ? `${parking} estacionamiento${parking > 1 ? 's' : ''}` : '',
+  ].filter(Boolean).join(' y ');
+}
+
+// Nombre y patente de cada estacionamiento elegido (se conservan si se redibuja el resumen)
+function vehicleList(lotId, count) {
+  const list = vehicles[lotId] = vehicles[lotId] || [];
+  while (list.length < count) list.push({ holderName: '', plate: '' });
+  return list;
+}
+function setVehicle(lotId, i, field, value) { vehicles[lotId][i][field] = value; }
+function vehicleFields() {
+  const lines = cartLines().filter(x => isParking(x.lot));
+  if (!lines.length) return '';
+  let n = 0;
+  return `<h2>Vehículos</h2>${parkingNoticeHtml(currentEvent)}` + lines.map(({ lot, quantity }) =>
+    vehicleList(lot.id, quantity).slice(0, quantity).map((v, i) => {
+      const k = n++;
+      return `<fieldset class="ev-vehicle"><legend>${esc(lot.name)} · vehículo ${i + 1}</legend>
+        <label for="vName${k}">Nombre y apellido de quien va en el vehículo</label>
+        <input id="vName${k}" required maxlength="100" value="${esc(v.holderName)}" oninput="setVehicle('${lot.id}', ${i}, 'holderName', this.value)">
+        <label for="vPlate${k}">Patente</label>
+        <input id="vPlate${k}" required maxlength="20" autocomplete="off" autocapitalize="characters" placeholder="AB123CD" value="${esc(v.plate)}" oninput="setVehicle('${lot.id}', ${i}, 'plate', this.value)">
+      </fieldset>`;
+    }).join('')).join('');
+}
+// El primer vehículo se precarga con el nombre del comprador, si todavía no se escribió otro
+let prefilled = '';
+function prefillHolder(name) {
+  const first = $('vName0');
+  if (!first || (first.value && first.value !== prefilled)) return;
+  first.value = prefilled = name;
+  first.oninput();
 }
 
 // ---------- Paso 2: resumen, datos del comprador y reloj ----------
@@ -302,7 +359,7 @@ function viewCheckout() {
     <div class="ev-row">
       <div class="ev-row-info">
         <span class="ev-lot-name">${esc(lot.name)}</span>
-        <span class="ev-lot-price">${quantity} × ${money(lot.price)}</span>
+        <span class="ev-lot-price">${needsParkingTag(lot) ? 'Estacionamiento · ' : ''}${quantity} × ${money(lot.price)}</span>
       </div>
       <b class="ev-row-sub">${money(lot.price * quantity)}</b>
       <button type="button" class="ev-x" aria-label="Quitar ${esc(lot.name)}" onclick="removeLine('${lot.id}')">✕</button>
@@ -330,9 +387,10 @@ function viewCheckout() {
     </section>
     <form class="ev-panel" onsubmit="submitBuy(event)">
       <h2>Tus datos</h2>
-      <label for="bName">Nombre y apellido</label><input id="bName" required autocomplete="name" maxlength="100">
+      <label for="bName">Nombre y apellido</label><input id="bName" required autocomplete="name" maxlength="100" onchange="prefillHolder(this.value)">
       <label for="bEmail">Email</label><input id="bEmail" type="email" required autocomplete="email">
       <label for="bEmail2">Repetir email</label><input id="bEmail2" type="email" required autocomplete="off">
+      ${vehicleFields()}
       <p class="ev-note">Verificá que tu email sea correcto: ahí recibís las entradas. Al continuar te llevamos a la pasarela de pago. En modo de prueba el pago se aprueba automáticamente.</p>
       <div class="ev-pay">
         <div class="ev-total"><small>Total</small><b>${money(cartTotal())}</b></div>
@@ -390,21 +448,23 @@ async function submitBuy(ev) {
       $('bEmail2').focus();
       throw new Error('Los emails no coinciden');
     }
-    const items = cartLines().map(({ lot, quantity }) => ({ lotId: lot.id, quantity }));
+    const items = cartLines().filter(x => !isParking(x.lot)).map(({ lot, quantity }) => ({ lotId: lot.id, quantity }));
     const packs = packLines().map(({ pack, count }) => ({ packId: pack.id, count }));
-    if (!items.length && !packs.length) throw new Error('Elegí al menos una entrada');
+    const parking = cartLines().filter(x => isParking(x.lot)).flatMap(({ lot, quantity }) =>
+      vehicleList(lot.id, quantity).slice(0, quantity).map(v => ({ lotId: lot.id, holderName: v.holderName, plate: v.plate })));
+    if (!items.length && !packs.length && !parking.length) throw new Error('Elegí al menos una entrada');
     $('bFinish').disabled = true;
     const { purchase, checkoutUrl } = await api('/purchases/checkout', { method: 'POST', body: {
-      eventId: currentEvent.id, items, packs, buyerName: $('bName').value.trim(), buyerEmail: $('bEmail').value.trim(),
+      eventId: currentEvent.id, items, packs, ...(parking.length ? { parking } : {}), buyerName: $('bName').value.trim(), buyerEmail: $('bEmail').value.trim(),
     }});
     clearInterval(checkoutTimer);
     // Pasarela real: se redirige a pagar y vuelve al link de las entradas
     if (checkoutUrl) { location.href = checkoutUrl; return; }
     // Sin checkoutUrl (modo de prueba): se simula la pasarela confirmando el cobro
     await api('/purchases/webhook', { method: 'POST', body: { paymentGatewayId: purchase.paymentGatewayId, status: 'approved' } });
-    cart = {}; packCart = {};
+    cart = {}; packCart = {}; vehicles = {};
     go('tickets', purchase.accessToken);
-    flash('¡Compra realizada! Estas son tus entradas.');
+    flash(items.length || packs.length ? '¡Compra realizada! Estas son tus entradas.' : '¡Compra realizada! Este es tu estacionamiento.');
   } catch (err) {
     if ($('bFinish')) $('bFinish').disabled = false;
     // La tanda se cerró para esa compra: se recarga el evento con lo que hay ahora
@@ -420,7 +480,7 @@ async function submitBuy(ev) {
 
 // "2× General, 3× VIP" (las compras viejas solo traen el nombre del lote)
 const purchaseItems = p => p.items && p.items.length
-  ? ' · ' + p.items.map(i => `${i.quantity}× ${esc(i.lotName)}${i.packSize ? ` (pack x${i.packSize} −${pctText(i.discountPercent)}%)` : ''}`).join(', ')
+  ? ' · ' + p.items.map(i => `${i.quantity}× ${esc(i.lotName)}${needsParkingTag(i) ? ' (estacionamiento)' : ''}${i.packSize ? ` (pack x${i.packSize} −${pctText(i.discountPercent)}%)` : ''}`).join(', ')
   : (p.lotName ? ' ' + esc(p.lotName) : '');
 
 // Compras hechas en este navegador: así el comprador vuelve a sus entradas aunque cierre la pestaña
@@ -428,10 +488,10 @@ const MINE_KEY = 'ticketera_compras';
 function savedPurchases() {
   try { return JSON.parse(localStorage.getItem(MINE_KEY)) || []; } catch { return []; }
 }
-function rememberPurchase(token, event, qty) {
+function rememberPurchase(token, event, qty, parking = 0) {
   try {
     const list = savedPurchases().filter(p => p.token !== token);
-    list.unshift({ token, slug: eventSlug || '', event: event.title, qty });
+    list.unshift({ token, slug: eventSlug || '', event: event.title, qty, parking });
     localStorage.setItem(MINE_KEY, JSON.stringify(list.slice(0, 20)));
   } catch { /* sin almacenamiento (modo privado): el link sigue en el mail */ }
 }
@@ -440,7 +500,7 @@ function minePurchases() {
   const mine = savedPurchases().filter(p => p.slug && p.slug === eventSlug);
   if (!mine.length) return '';
   return `<div class="ev-mine"><b>Tus compras en este dispositivo</b>${mine.slice(0, 3).map(p =>
-    `<a href="#/entradas/${esc(p.token)}" onclick="go('tickets','${esc(p.token)}');return false">Ver mis ${p.qty} entrada${p.qty > 1 ? 's' : ''}</a>`).join('')}</div>`;
+    `<a href="#/entradas/${esc(p.token)}" onclick="go('tickets','${esc(p.token)}');return false">${p.parking ? `Ver mi compra: ${cartSummary(p.qty, p.parking)}` : `Ver mis ${p.qty} entrada${p.qty > 1 ? 's' : ''}`}</a>`).join('')}</div>`;
 }
 
 // ---------- Mis entradas (link privado de la compra) ----------
@@ -448,17 +508,20 @@ async function viewTickets(token, tries = 0) {
   history.replaceState(null, '', '#/entradas/' + token);
   if (!tries) $('view').innerHTML = '<p class="muted">Cargando…</p>';
   try {
-    const { purchase, event, tickets } = await api('/purchases/tickets/' + encodeURIComponent(token));
+    const { purchase, event, tickets, parking = [] } = await api('/purchases/tickets/' + encodeURIComponent(token));
+    const passText = { valid: 'Válido', used: 'Ya ingresó', void: 'Anulado' };
+    const issued = tickets.length + parking.length;
+    const parkingBought = (purchase.items || []).filter(isParking).reduce((n, i) => n + i.quantity, 0);
     const statusText = { valid: 'Válida', used: 'Ya ingresó', void: 'Anulada' };
     $('view').innerHTML = `
     <div style="max-width:420px;margin:auto">
       <div class="card">
         <h2>${esc(event.title)}</h2>
         <p class="muted">📅 ${esc(fmtWhen(event.date))}<br>📍 ${esc(event.location)}</p>
-        <p class="muted">${esc(purchase.buyerName)} · ${purchase.quantity} entrada(s)${purchaseItems(purchase)} · ${money(purchase.totalPrice)}</p>
+        <p class="muted">${esc(purchase.buyerName)} · ${parkingBought ? cartSummary(purchase.quantity, parkingBought) : `${purchase.quantity} entrada(s)`}${purchaseItems(purchase)} · ${money(purchase.totalPrice)}</p>
         ${purchase.status === 'refunded' ? '<p class="msg err">Esta compra fue devuelta y sus entradas están anuladas.</p>'
-          : tickets.length ? `<p class="muted">Cada QR es para una persona. También te llegan por email.</p>
-          <div class="ev-save"><span><b>Guardá este link</b>: es tu acceso a las entradas. Si cerrás la página, lo necesitás para volver.</span>
+          : issued ? `<p class="muted">${!tickets.length ? '' : parking.length ? 'Cada QR de entrada es para una persona. ' : 'Cada QR es para una persona. '}También te llegan por email.</p>
+          <div class="ev-save"><span><b>Guardá este link</b>: es tu acceso a tu compra. Si cerrás la página, lo necesitás para volver.</span>
             <button type="button" class="ghost" onclick="copyPurchaseLink('${esc(token)}', this)">Copiar link</button></div>`
           : purchase.status === 'failed' ? '<p class="msg err">El pago no se completó. Volvé al evento para intentarlo de nuevo.</p>'
           : `<p class="muted">Estamos confirmando tu pago… esta página se actualiza sola.</p>
@@ -470,12 +533,21 @@ async function viewTickets(token, tries = 0) {
         <img class="qr" src="${t.qr}" alt="QR ${esc(t.code)}">
         <p class="tcode">${esc(t.code)}</p>
       </div>`).join('')}
+      ${parking.map((v, i) => `
+      <div class="card ticket ev-pass" style="margin-top:14px">
+        <h3 class="ev-pass-title">ESTACIONAMIENTO</h3>
+        <div class="muted">${i + 1} de ${parking.length} · ${esc(v.lotName)} · ${passText[v.status]}</div>
+        <img class="qr" src="${v.qr}" alt="QR de estacionamiento ${esc(v.code)}">
+        <p class="tcode">${esc(v.code)}</p>
+        <p>${esc(v.holderName)}<br>Patente <b>${esc(v.plate)}</b></p>
+        ${parkingNoticeHtml(event)}
+      </div>`).join('')}
       <p style="text-align:center"><button class="ghost" onclick="go('events')">${eventSlug ? 'Volver al evento' : 'Volver a eventos'}</button></p>
     </div>`;
-    if (tickets.length) rememberPurchase(token, event, purchase.quantity);
+    if (issued) rememberPurchase(token, event, purchase.quantity, parking.length);
     startHoldTimer();
     // Al volver de la pasarela el aviso del pago puede tardar unos segundos: se reintenta solo
-    if (!tickets.length && purchase.status === 'pending' && tries < 20) {
+    if (!issued && purchase.status === 'pending' && tries < 20) {
       setTimeout(() => { if (location.hash === '#/entradas/' + token) viewTickets(token, tries + 1); }, 3000);
     }
   } catch (err) { $('view').innerHTML = ''; flash(err.message, 'err'); }

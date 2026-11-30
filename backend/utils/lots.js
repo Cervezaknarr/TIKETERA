@@ -1,6 +1,7 @@
 const Lot = require("../models/Lot");
 const { packsByEvent } = require("./packs");
 const { lockedLotIds } = require("./tiers");
+const { KINDS, isParking } = require("./parking");
 
 /**
  * Validar los datos de un lote que manda el organizador.
@@ -44,6 +45,16 @@ const parseLotInput = (input, { partial = false } = {}) => {
       return { error: "afterPrevious tiene que ser verdadero o falso" };
     }
     data.afterPrevious = input.afterPrevious;
+  }
+
+  // Tipo del lote: solo al crearlo (la edición no lo cambia)
+  if (!partial && input.kind !== undefined) {
+    if (!KINDS.includes(input.kind)) {
+      return { error: "El tipo de lote tiene que ser entrada o estacionamiento" };
+    }
+    data.kind = input.kind;
+    // El estacionamiento no usa tandas
+    if (isParking(data)) data.afterPrevious = false;
   }
 
   return { data };
@@ -90,7 +101,12 @@ const withLots = async (events, { admin = false } = {}) => {
         return plain;
       });
     json.packs = packs.get(event.id) || [];
-    json.ticketsAvailable = json.lots.reduce((sum, lot) => sum + lot.ticketsAvailable, 0);
+    // El cupo del evento es el de entradas: el estacionamiento libre no lo hace "disponible"
+    json.ticketsAvailable = json.lots
+      .filter((lot) => !isParking(lot))
+      .reduce((sum, lot) => sum + lot.ticketsAvailable, 0);
+    // DECIMAL llega como texto desde Postgres
+    json.parkingDoorPrice = json.parkingDoorPrice == null ? null : Number(json.parkingDoorPrice);
     return json;
   });
   return Array.isArray(events) ? result : result[0];

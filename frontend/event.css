@@ -87,6 +87,15 @@ body:has(.site-foot) main { flex:1; width:100%; }
 
 .ev-lots { display:grid; gap:10px; }
 .ev-subtitle { font-size:var(--fs-m); font-weight:700; margin:18px 0 8px; }
+/* Estacionamiento: aviso siempre visible, datos por vehículo y comprobante distinto de una entrada */
+.ev-parking-note { border-left:4px solid var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); border-radius:8px; padding:10px 12px; margin:0 0 10px; font-size:var(--fs-xs); text-align:left; }
+.ev-vehicle { border:1px solid var(--border); border-radius:14px; padding:6px 12px 12px; margin:0 0 12px; min-width:0; }
+.ev-vehicle legend { font-weight:600; font-size:var(--fs-xs); padding:0 6px; }
+.ev .card.ev-pass { border:3px dashed var(--accent); }
+.ev-pass-title { margin:0 0 4px; letter-spacing:3px; overflow-wrap:anywhere; }
+/* Nombres largos de una sola palabra (como «Estacionamiento») no ensanchan la página */
+.ev-lot-info { min-width:0; }
+.ev-lot-name { overflow-wrap:anywhere; hyphens:auto; }
 .ev-lot-price s { opacity:.65; margin-left:4px; }
 .ev-lot { display:flex; align-items:center; gap:14px; padding:14px 16px; border-radius:16px; background:var(--field);
   border:2px solid var(--control-border); margin:0 !important; color:var(--text) !important; font-size:var(--fs-m) !important;
