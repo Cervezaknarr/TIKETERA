@@ -85,6 +85,9 @@ const Purchase = sequelize.define("Purchase", {
     unique: true,
     defaultValue: () => crypto.randomBytes(24).toString("hex"),
   },
+}, {
+  // Compradores: lista paginada por evento (createdAt, id) y recorrido por tandas
+  indexes: [{ name: "purchases_event_created_id", fields: ["eventId", "createdAt", "id"] }],
 });
 
 // Establecer relación: Un evento puede tener muchas compras

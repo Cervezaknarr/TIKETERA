@@ -7,6 +7,7 @@ const { sequelize } = require("../config/database");
 const { normalizeTicketCode } = require("../utils/ticketCode");
 const { eventIdsOfStaff } = require("../utils/staffEvents");
 const { auditBulk } = require("../utils/audit");
+const { recordTicketUse } = require("../utils/salesTotals");
 
 // Máximo de escaneos por request (un dispositivo offline puede acumular muchos)
 const MAX_SCANS_PER_SYNC = 500;
@@ -84,6 +85,15 @@ const applyScan = async ({ scan, eventId, deviceId, staffUserId }) => {
         },
         { transaction }
       );
+
+      // Último paso: solo suma el escaneo cuyo update condicional pasó la entrada a "used"
+      if (result === "admitted") {
+        const purchase = await Purchase.findByPk(ticket.purchaseId, {
+          attributes: ["id", "eventId", "status", "courtesy", "lotId"],
+          transaction,
+        });
+        await recordTicketUse(ticket, purchase, transaction);
+      }
 
       return { result, ticket };
     });

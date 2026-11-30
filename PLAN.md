@@ -426,3 +426,450 @@ frontend/common.js, index.html, event.css, adminGt/index.html
 | Admin se confunde con los nombres de grupo | Eliminado en TT.11: solo hay dos modos por lote. |
 | La tanda 2 se vende y después la 1 recupera cupo (la 2 se vuelve a bloquear) | Comportamiento documentado (DT-3); se ve en el panel con la etiqueta de estado. |
 | Columna nueva con `DB_SYNC_ALTER=false` | Nota de despliegue en `MEMORIA.md` (TT.09). |
+
+---
+
+# PLAN — Estadísticas de ventas por tanda y por paquete en «Compradores» (2026-11-25)
+
+Tareas: `TAREAS.md` > «Estadísticas por tanda (ES.xx)». Independiente de los planes de arriba.
+Pedido del usuario: «cambiar las estadísticas que se ven en la pantalla de compradores, para poder ver las
+ventas por tanda, y por paquete, según esa tanda».
+
+## E-1. Objetivo
+En la pantalla «Compradores» de `/adminGt` y `/organizadorGt`, además de los totales del evento, ver **por
+cada tanda (lote)** cuántas entradas se vendieron y cuánto se recaudó, y **dentro de cada tanda** el desglose
+entre entradas sueltas y cada paquete. Los dos paneles muestran los mismos números con la misma lógica.
+Sin cambios en el modelo de datos, en el checkout ni en los permisos.
+
+## E-2. Vocabulario (tal como está en el código)
+- **Tanda** = un `Lot` del evento (orden `position, createdAt, id`, como `withLots`). No se agrupan las cadenas
+  de `afterPrevious` en esta versión (ver duda abierta EQ-3).
+- **Paquete** = línea `PurchaseItem` con `packSize` no nulo. `PurchaseItem` **no guarda `packId`**: un paquete
+  se identifica por **(lotId, packSize, discountPercent)**. Si el admin editó el % de un pack, las ventas con el
+  % viejo y con el nuevo salen en filas separadas (es información real: se vendieron a precios distintos).
+- **Entradas sueltas** = línea con `packSize` nulo, y también las compras viejas sin líneas (lote en la compra).
+
+## E-3. Definición de cada métrica
+Fuente: las compras del evento (`Purchase` + `items` + `Tickets`) y los lotes y packs actuales del evento.
+Todos los importes se calculan en **centavos enteros** y se devuelven en pesos con 2 decimales.
+
+**Conjuntos base**
+- *Compra vendida* = `status = "completed"` y `courtesy = false`.
+- *Compra cortesía* = `status = "completed"` y `courtesy = true` (sin lote, total 0, no usa cupo).
+- *Compra en pago* = `status = "pending"` (retiene cupo).
+- *Compra devuelta* = `status = "refunded"` (entradas `void` o ya usadas; **el cupo NO se devuelve**, ver
+  `voidPurchase`). `failed` no cuenta para nada (su cupo ya se liberó).
+- *Líneas de una compra* = sus `items`; si no tiene, la compra misma (`lotId`, `lotName`, `unitPrice`,
+  `quantity`) como una línea suelta; si tampoco tiene `lotId` (muy vieja), va al grupo «Sin lote».
+- Una compra `completed` solo tiene entradas `valid`/`used` (anular siempre pasa la compra a `refunded`), así
+  que para compras vendidas «entradas» = suma de `quantity` de sus líneas = cantidad de `Tickets`.
+
+**Totales del evento (tarjetas de arriba; iguales en admin y organizador salvo «Cortesías», ver EQ-1)**
+| Tarjeta | Definición |
+|---|---|
+| Entradas vendidas | Σ `quantity` de las líneas de compras vendidas. **Excluye cortesías** (hoy el organizador las incluye: se unifica al criterio del admin, ver DE-4). |
+| Recaudado | Σ `totalPrice` de compras vendidas (las cortesías suman 0 igual). |
+| Cortesías | Cantidad de entradas de compras cortesía. Se muestra solo si es > 0 y solo al admin: oculto al organizador hasta que el usuario decida (EQ-1). |
+| Ingresaron | `used` / total de `Tickets` de compras `completed` (vendidas + cortesías): como hoy. |
+| Disponibles | Σ `ticketsAvailable` de los lotes actuales (= `event.ticketsAvailable`), incluye tandas «Próximamente». |
+| En pago (nueva, chica) | Σ `quantity` de las líneas de compras en pago. Solo si es > 0. |
+
+**Por tanda (una fila por lote actual del evento, en su orden, aunque tenga 0 ventas)**
+| Campo | Definición |
+|---|---|
+| Nombre | Nombre actual del lote. Si las ventas se hicieron con otro nombre (`lotName` guardado distinto), se aclara «vendida como «X»». Dos lotes con el mismo nombre se distinguen por `lotId` y en pantalla con su número de orden. |
+| Estado | «Agotada» si `ticketsAvailable = 0`; si no, «Próximamente» si `locked`; si no, «En venta» (misma regla que TT.07). |
+| Asignadas | `Lot.quantity` actual. |
+| Vendidas | Σ `quantity` de líneas de compras vendidas con ese `lotId`. |
+| Recaudado | Σ (`unitPrice` en centavos × `quantity`) de esas líneas. |
+| En pago | Σ `quantity` de líneas de compras en pago de ese lote. |
+| Devueltas | Σ `quantity` de líneas de compras devueltas de ese lote (siguen ocupando cupo). |
+| Disponibles | `Lot.ticketsAvailable`. |
+| Ingresaron | `Tickets` `used` de compras `completed` no cortesía con ese lote (`Ticket.lotId`; si es nulo, el `lotId` de la compra). Solo por tanda: un `Ticket` no sabe de qué línea/paquete salió. |
+
+Control de cuadre por tanda (lo verifica el tester con datos nuevos, no se muestra): `Asignadas − Disponibles
+= Vendidas + En pago + Devueltas`. Puede no cumplirse con datos migrados de antes de los lotes; la pantalla no
+depende de eso.
+
+**Dentro de cada tanda (desglose)**
+- Fila «Entradas sueltas» (siempre, aunque sea 0): entradas y recaudado de las líneas sin `packSize`.
+- Una fila por cada paquete **vendido** (clave `packSize` + `discountPercent` normalizado a 2 decimales) y por
+  cada `Pack` **actual** de ese lote aunque tenga 0 ventas: etiqueta «Pack ×N (−D %)», paquetes vendidos
+  (= entradas / N), entradas y recaudado. Si un paquete vendido no coincide con ningún `Pack` actual del lote,
+  se marca «ya no está a la venta».
+- Σ de las filas del desglose = Vendidas y Recaudado de la tanda (siempre, por construcción).
+
+**Grupos extra (solo si tienen datos), al final de la lista**
+- «Lote borrado: «lotName»» — ventas cuyo `lotId` ya no existe en el evento (posible hoy: ver DE-6), con su
+  desglose. Sin asignadas/disponibles/estado.
+- «Sin lote» — compras vendidas muy viejas sin líneas ni `lotId`: entradas = `Purchase.quantity`, recaudado =
+  `totalPrice`.
+- «Ajuste de redondeo» — por compra vendida, `totalPrice` en centavos − Σ líneas en centavos; se acumula y se
+  muestra solo si ≠ 0. Con el checkout actual da 0 (el total se redondea una sola vez sobre líneas que ya están
+  en centavos); existe para que **Σ tandas + extras = Recaudado** siempre, también con datos viejos.
+
+**Invariantes (los testea `tester`)**
+- Σ Vendidas de tandas + lotes borrados + «Sin lote» = Entradas vendidas.
+- Σ Recaudado de tandas + lotes borrados + «Sin lote» + ajuste = Recaudado (en centavos, exacto).
+- Las cortesías, las compras `failed` y las `pending` no suman a Vendidas ni a Recaudado.
+
+## E-4. Contrato de datos
+**Se calcula en el backend** y viaja en la respuesta que la pantalla ya pide:
+`GET /api/purchases/event/:eventId` (`protect, eventManager`, sin cambios de permisos) devuelve, además de
+`purchases`, un objeto `stats`:
+
+```jsonc
+{
+  "success": true,
+  "purchases": [ /* igual que hoy, + lotId en items y en Tickets */ ],
+  "stats": {
+    "totals": { "sold": 0, "revenue": 0, "courtesies": 0, "admitted": 0, "admittable": 0,
+                "available": 0, "pending": 0 },
+    "lots": [{
+      "lotId": "uuid", "name": "General 1", "position": 0, // null si deleted
+      "soldAs": ["General"],            // lotName guardados distintos del nombre actual ([] si no hay)
+      "deleted": false,                 // true = el lote ya no existe (grupo «Lote borrado»)
+      "status": "on_sale",              // "on_sale" | "locked" | "sold_out" | null si deleted
+      "quantity": 100, "available": 40, // null si deleted
+      "sold": 55, "revenue": 550000, "pending": 3, "refunded": 2, "admitted": 10,
+      "breakdown": [
+        { "kind": "single", "tickets": 35, "revenue": 350000 },
+        { "kind": "pack", "packSize": 4, "discountPercent": 10, "packs": 5, "tickets": 20,
+          "revenue": 180000, "offered": true }
+      ]
+    }],
+    "noLot": { "sold": 0, "revenue": 0 },  // null si no hay
+    "roundingAdjustment": 0                 // pesos; 0 casi siempre
+  }
+}
+```
+- Importes en **número** (pesos, 2 decimales, calculados desde centavos enteros). `discountPercent` en número.
+- `lots` en el orden del evento; los grupos `deleted: true` van al final, ordenados por nombre.
+- Se agrega `lotId` a los `attributes` de `items` (`PurchaseItem`) y de `Tickets` en el `include`. No es dato
+  personal. `Purchase.lotId` ya viaja. No se agrega nada más a `purchases` (el `accessToken` que ya viaja es
+  H-11 / T3.01, fuera de este plan).
+- Los paneles dejan de calcular las tarjetas en el navegador: leen `stats`.
+- Si el cálculo falla, la respuesta sigue siendo 200 con `purchases` y **`stats: null`** (el error se registra sin datos personales). El panel muestra un aviso y la lista de compras se muestra igual.
+
+## E-5. Archivos a tocar
+```
+backend/utils/salesStats.js               NUEVO: buildSalesStats({ lots, lockedIds, packs, purchases }) pura
+backend/controllers/purchaseController.js getEventPurchases: lotId en attributes, lee lotes y packs del evento
+                                          (orden de withLots + lockedLotIds), agrega stats
+backend/test/salesStats.test.js           NUEVO: unitarios de la función pura
+backend/test/salesStatsApi.test.js        NUEVO: e2e con SQLite + pasarela mock + permisos
+backend/test/uiSalesStats.test.js         NUEVO: render compartido (vm, como uiTiers) y uso en los dos paneles
+frontend/common.js                        renderSalesStats(stats, { showCourtesies }) -> HTML (con esc())
+frontend/adminGt/index.html               viewBuyers usa stats y renderSalesStats
+frontend/organizadorGt/index.html         viewBuyers usa stats y renderSalesStats
+frontend/panel.css                        estilos de la tabla por tanda (si el diseño lo pide)
+MEMORIA.md, CLAUDE.md                     definición de métricas y del campo stats (documentador)
+```
+
+## E-6. Decisiones
+- **DE-1 Cálculo en el backend, función pura.** Una sola fuente para los dos paneles, testeable con
+  `node:test` sin navegador, y con acceso a los lotes y packs actuales y a `lotId`. Evita además que el
+  organizador dependa de `myEvents` cargado en otra vista (hoy `eventById` puede estar viejo o vacío si se
+  entra directo por la URL). Sin endpoint nuevo: el dato viaja con la lista que ya se pide.
+- **DE-2 Render compartido en `common.js`.** Admin y organizador llaman a la misma función; cada panel solo
+  decide dónde ponerla. Nada de lógica de cálculo en el frontend.
+- **DE-3 Agrupar por `lotId`, no por nombre.** Resuelve lotes renombrados, dos lotes con el mismo nombre y lotes
+  borrados. El nombre que se muestra es el actual; el guardado se muestra como «vendida como».
+- **DE-4 «Entradas vendidas» sin cortesías en los dos paneles.** Hoy el admin excluye cortesías y el
+  organizador no (cuenta todos los `Tickets` pagos): el organizador está sobrecontando. Se unifica.
+- **DE-5 Paquete = (packSize, discountPercent)** porque la compra no guarda `packId` (no se cambia el modelo).
+- **DE-6 No se corrige aquí, se registra:** `deleteLot` comprueba solo `Purchase.count({ lotId })`, que es nulo
+  en compras de varios lotes o con suelta + pack del mismo lote; un lote vendido solo así se puede borrar. Las
+  estadísticas lo cubren con «Lote borrado». Arreglo propuesto como tarea aparte (ES.08), a confirmar.
+- **DE-7 Sin cambios de modelo ni de despliegue** (`DB_SYNC_ALTER` no importa). Sin cambios en el CSV.
+- **DE-8 Seguridad:** no cambia quién accede (sigue `protect, eventManager`) ni agrega datos personales; solo
+  agrega agregados y `lotId`. Igual se marca `[SEGURIDAD]` porque toca la respuesta de un endpoint con datos de
+  compradores al que entra el organizador; el tester verifica que el organizador de otro evento recibe 403.
+  El render usa `esc()` en todo texto (nombres de lote los escribe el admin).
+
+## E-7. Supuestos
+- Las compras `refunded` no devuelven cupo (comportamiento actual de `voidPurchase`); por eso «Devueltas» se
+  muestra por tanda, para que asignadas − disponibles se entienda.
+- Un evento tiene a lo sumo unos miles de compras: calcular en memoria en cada pedido alcanza.
+- «Ingresaron» por paquete no es posible sin cambiar el modelo (el `Ticket` no guarda su línea); queda por tanda.
+
+## E-8. Dudas abiertas para el usuario
+- **EQ-1** (abierta) ¿El organizador ve la tarjeta «Cortesías» (cantidad)? Hoy no la ve pero sí ve esas compras en
+  la lista. Estado: oculto al organizador hasta que el usuario decida.
+- **EQ-2** ¿Mostrar «En pago» y «Devueltas» por tanda, o solo vendidas/recaudado/disponibles? Propuesta: sí,
+  en letra chica.
+- **EQ-3** ¿«Tanda» es cada lote (lo planificado) o quiere además un subtotal por cadena (p. ej. «General» =
+  General 1 + 2 + 3)? Si quiere subtotal, se agrega después sin rehacer nada (el organizador hoy no recibe
+  `afterPrevious`).
+- **EQ-4** ¿Arreglar ya el borrado de lotes con ventas en carrito (DE-6, tarea ES.08)?
+- **EQ-5** ¿Sumar el paquete al CSV de compradores? Fuera de alcance por ahora.
+
+---
+
+# PLAN — «Compradores» paginado y totalizadores de ventas guardados (2026-11-25, versión 2)
+
+Tareas: `TAREAS.md` > «Compradores paginado (PC.xx)». Se construye **encima de ES.xx** (sin commit en `main`).
+Reemplaza la versión 1 de este plan (agregación SQL en cada lectura): el usuario eligió **totalizadores guardados**.
+Pedido original: «necesitaria evitar que el se lea y se calcule cada ves que se abre el panel de compradores, para
+hacerlo mas eficiente a nivel proceso. tambien deberia limitar mas los datos mostrados en el panel, haciendo varias
+paginas de estos. para que no se haga siempre un select grande de toda la base. trayendo de hasta 20 compradores en
+cada pagina». Segundo pedido: «implementa los totalizadores guardados y dejalo andando local para probar».
+
+## P-1. Objetivo y decisiones del usuario
+Hoy `GET /api/purchases/event/:eventId` lee **todas** las compras con sus `Tickets` e `items`, calcula `stats` en
+memoria (`buildSalesStats`) y el navegador filtra, busca y arma el CSV. `Purchase.eventId`, `PurchaseItem.purchaseId`
+y `Ticket.purchaseId` no tienen índice.
+
+Decidido por el usuario:
+- Las ventas por tanda y tipo de venta (suelta / cada pack), y los totales del evento, quedan **guardados** en una
+  tabla nueva de totalizadores. Sin columnas nuevas en tablas existentes.
+- **Un solo módulo** del backend (`utils/salesTotals.js`) los actualiza, **en la misma transacción** de cada operación,
+  con **incrementos atómicos**. Las reglas de negocio (qué cuenta como vendida, en pago, devuelta, cortesía, sin lote,
+  ajuste, ingreso) viven solo ahí, en una función pura testeable.
+- Al leer, la base **no agrupa ni calcula**: el back devuelve las filas tal cual y el **frontend** hace las cuentas de
+  presentación (sumas por tanda y del evento, paquetes = entradas / tamaño, pesos desde centavos).
+- Reconstrucción/verificación contra las compras e inicialización de las ventas existentes (idempotente).
+- Ingresos en puerta (online y sync offline) incluidos.
+- Lista paginada en el servidor, **hasta 20 compras** por página; búsqueda por **POST** (el email no va en la URL);
+  los 3 índices aprobados; CSV en endpoint aparte bajo demanda, **auditado** sin datos personales, horas de
+  Argentina; búsqueda que distingue acentos (como hoy). El organizador sigue sin ver la tarjeta «Cortesías».
+- Prueba local con SQLite y pasarela mock en el contenedor; para Postgres, un guion que corre el usuario en su PC.
+
+## P-2. Modelo de datos (tarea PC.02, `dba`) [MODELO: tabla nueva]
+Modelo `SalesTotal`, tabla **`SalesTotals`**. Una fila por **(evento, cubeta)**. Tres clases de cubeta (`kind`):
+
+| `kind` | Una fila por | Qué cuenta |
+|---|---|---|
+| `event` (cabecera, siempre existe si el evento tuvo alguna compra) | evento | Totales que no pertenecen a una tanda + `version` |
+| `line` | evento × lote × tipo de venta (suelta / pack tamaño+%) × nombre vendido | Entradas e importes de las líneas |
+| `admit` | evento × lote | Entradas `used` de compras vendidas (no cortesía) de ese lote |
+
+Columnas (todas `NOT NULL DEFAULT 0` salvo que se indique):
+```
+id                 UUID PK
+eventId            UUID NOT NULL (sin FK con borrado en cascada; el evento con compras no se borra)
+bucket             STRING(200) NOT NULL   clave canónica que arma SOLO el módulo:
+                                          "event" | "admit:<lotId>" | "line:<lotId>:<packSize|0>:<descuento×100>:<lotName>"
+kind               STRING(10) NOT NULL    event | line | admit
+lotId              UUID NULL              (line, admit)
+lotName            STRING(60) NULL        (line) nombre guardado en la línea, para «vendida como» y «Lote borrado»
+packSize           INTEGER NULL           (line) null = entradas sueltas
+discountPercent    DECIMAL(5,2) NULL      (line) normalizado a 2 decimales
+soldTickets        INTEGER                (line) entradas de compras completed no cortesía
+soldCents          BIGINT                 (line) Σ round(unitPrice×100) × quantity de esas líneas
+pendingTickets     INTEGER                (line) líneas de compras pending
+refundedTickets    INTEGER                (line) líneas de compras refunded
+admittedTickets    INTEGER                (admit) used del lote; (event) used de TODAS las completed, cortesías incluidas
+admittableTickets  INTEGER                (event) Tickets de compras completed (vendidas + cortesías)
+revenueCents       BIGINT                 (event) Σ round(totalPrice×100) de compras vendidas
+courtesyTickets    INTEGER                (event) entradas de cortesías completed
+noLotTickets       INTEGER                (event) «Sin lote»: compras vendidas viejas sin líneas ni lotId (quantity)
+noLotCents         BIGINT                 (event) ídem, por totalPrice
+pendingNoLotTickets INTEGER               (event) pending sin líneas ni lotId (suman al «En pago» total)
+roundingCents      BIGINT                 (event) Σ (totalCents − Σ líneas) de compras vendidas con lote (puede ser < 0)
+lastSaleAt         DATE NULL              (line) createdAt más reciente de una compra registrada en la cubeta
+version            BIGINT                 (event) +1 en cada escritura del evento (diagnóstico / detección)
+createdAt, updatedAt
+```
+- Índice **único** `sales_totals_event_bucket (eventId, bucket)`: es la clave de los upserts y el único índice que
+  usa la lectura (`WHERE eventId = ?`). Las claves van en `bucket` (no se arma un único con columnas nulas: en
+  Postgres dos `NULL` no chocan y se duplicarían filas).
+- Lo que **no** se guarda (se lee en vivo, son pocas filas): lotes actuales (nombre, cantidad, disponibles, orden,
+  `locked`) y packs actuales (`offered`). Por eso editar/borrar/reordenar lotes y packs **no escribe** totalizadores;
+  las filas de un lote borrado siguen ahí y el front las muestra como «Lote borrado».
+- Las filas no se borran cuando quedan en 0 (el front ignora las que tienen todos los contadores en 0; la verificación
+  trata «fila ausente» = «todo 0»).
+- Más los 3 índices aprobados: `purchases_event_created_id` `Purchases(eventId, createdAt, id)`,
+  `purchase_items_purchase_id` `PurchaseItems(purchaseId)`, `tickets_purchase_id` `Tickets(purchaseId)`.
+- **Despliegue:** con `DB_SYNC_ALTER=false`, `sequelize.sync()` **crea las tablas que faltan y los índices que faltan
+  por nombre** (`node_modules/sequelize/lib/model.js`, `Model.sync`, ~l. 988-1000): no hay que tocar la variable.
+  `CREATE INDEX` sin `CONCURRENTLY` bloquea un momento las escrituras de cada tabla: desplegar fuera de un pico de
+  ventas. No usar `concurrently: true` (si falla queda un índice inválido con ese nombre y `sync` no lo reintenta).
+
+## P-3. El módulo `utils/salesTotals.js` (única fuente de reglas)
+**Función pura de contribución** — `contributionOf({ purchase, lines, ticketCounts }, status) → Map<bucket, deltas>`:
+lo que una compra aporta a los totalizadores **si estuviera en ese estado** (E-3 sin cambios):
+- `completed` y no cortesía: por línea con lote → `line` (`soldTickets`, `soldCents`); cabecera `revenueCents +=
+  totalCents`; si no tiene líneas ni `lotId` → `noLotTickets/noLotCents`; si no → `roundingCents += totalCents −
+  Σ líneas`; `admittableTickets += tickets`, `admittedTickets += used` en cabecera y `admit:<lote>` (por
+  `ticket.lotId ?? purchase.lotId`).
+- `completed` y cortesía: `courtesyTickets += quantity`, `admittableTickets`, `admittedTickets` (solo cabecera).
+- `pending`: `line.pendingTickets` por línea con lote; sin lote → `pendingNoLotTickets`.
+- `refunded`: `line.refundedTickets` por línea con lote (sin lote: nada, como hoy).
+- `failed` (y cortesía anulada `refunded`, que no tiene lote): nada.
+- «Líneas» = `items` o, si no hay, la compra misma (`itemsOf`). Centavos con `Math.round(Number(x) * 100)`.
+
+**Escritura** — `recordPurchaseTransition(purchase, from, to, transaction)` aplica `contribution(to) −
+contribution(from)` (`from = null` al crear). Lee las líneas y el conteo de entradas (`total`, `used` por lote)
+dentro de la misma transacción, con la compra ya bloqueada. `recordTicketUse(ticket, purchase, transaction)` para un
+ingreso: `+1 admittedTickets` en cabecera y, si no es cortesía, en `admit:<lote>`.
+- Upsert atómico portable (Postgres y SQLite ≥ 3.24):
+  `INSERT … ON CONFLICT ("eventId","bucket") DO UPDATE SET "soldTickets" = "SalesTotals"."soldTickets" +
+  excluded."soldTickets", …`, con valores por `bind`. `lastSaleAt` = el mayor (`GREATEST` en Postgres, `MAX(a,b)` en
+  SQLite, con `COALESCE` por los nulos). Nunca leer-sumar-guardar en JS.
+- **Orden de bloqueo fijo:** en cada transacción las cubetas se escriben **ordenadas por `bucket`** y la cabecera
+  `event` **siempre primero** (se escribe aunque su delta sea 0; también suma `version`). Los totalizadores son
+  **siempre lo último** que toca la transacción antes del commit, así el bloqueo de la cabecera dura lo mínimo.
+- Delta todo en 0 en una cubeta `line`/`admit` → no se escribe esa cubeta (la cabecera sí).
+- Si el upsert falla, falla la transacción entera (no hay escritura «a medias» ni compra sin totalizar).
+
+**Reconstrucción / verificación** — `rebuildEvent(eventId, { repair })`:
+1. En una transacción, upsert de la cabecera (toma su bloqueo de fila: los escritores del evento esperan).
+2. Recorre las compras del evento en tandas de 200 (keyset `createdAt, id`) y suma `contribution(estado actual)`.
+3. Compara con las filas guardadas (ausente = 0). Devuelve las diferencias por cubeta (solo números y ids, sin datos
+   personales). Con `repair: true`, reescribe las filas del evento con lo calculado.
+- Correcta frente a escritores concurrentes: todo escritor toma primero la cabecera, así que la reconstrucción ve todo
+  lo ya confirmado y lo que todavía no confirmó se suma después, encima del resultado.
+- `lastSaleAt` se reconstruye con las compras de **todos** los estados (incluidas `failed`), igual que el incremental
+  (que nunca lo baja). Diferencia con hoy, solo en el título de un «Lote borrado»: puede tomar el nombre de una compra
+  ya fallida.
+
+## P-4. Puntos de escritura (cada uno llama al módulo dentro de su transacción)
+| # | Operación | Dónde | Transición |
+|---|---|---|---|
+| 1 | Checkout: crea la compra y sus líneas | `createCheckoutSession`, transacción de la reserva, después de `PurchaseItem.bulkCreate` | `null → pending` |
+| 2 | Falla la pasarela al crear el pago | `createCheckoutSession` (`catch`): hoy guarda `failed` sin bloquear; pasa a bloquear la compra y revalidar `pending` | `pending → failed` |
+| 3 | Webhook aprobado | `handlePaymentWebhook`, después de `Ticket.bulkCreate` | `pending → completed` |
+| 4 | Webhook aprobado tras vencer (vuelve a reservar) | ídem, rama `lateApproval` | `failed → completed` |
+| 5 | Webhook rechazado / devuelto sobre `pending` | ídem | `pending → failed` |
+| 6 | Webhook devolución o contracargo sobre `completed` | `voidPurchase` | `completed → refunded` |
+| 7 | Vencimiento (barrido cada 5 min) | `releaseExpiredPurchases`, por compra bloqueada | `pending → failed` |
+| 8 | Anulación desde el panel | `voidPurchaseFromPanel` → `voidPurchase` | `completed → refunded` |
+| 9 | Cortesía: alta | `createCourtesy`, después de `Ticket.bulkCreate` | `null → completed` (cortesía) |
+| 10 | Cortesía: anulación | `voidCourtesy` → `voidPurchase` | `completed → refunded` |
+| 11 | Ingreso en puerta, online y sync offline (mismo camino) | `checkinController.applyScan`, solo si el `Ticket.update` condicional afectó 1 fila | `recordTicketUse` |
+| 12 | Migración vieja al arrancar (asigna `lotId` a compras viejas) | `migrateEventsToLots`: si migra un evento, `rebuildEvent(repair)` de ese evento | reconstrucción |
+
+`voidPurchase` es compartida (6, 8, 10): la transición se registra **dentro** de `voidPurchase`, una sola vez.
+No escriben totalizadores (se leen en vivo o no cambian números): alta/edición/«Agotar»/borrado/reorden de lotes,
+packs, cambios de tanda (se derivan de `ticketsAvailable`/`afterPrevious`/`position`), editar nombre/email de una
+cortesía, reenvíos, edición del evento, cancelar/borrar evento. Cambios a mano en la base: se detectan con la
+verificación (P-6).
+
+**Idempotencia** (la da el estado de la compra, no el módulo): cada transición ocurre con la compra **bloqueada**
+(`FOR UPDATE`) y con su estado **revalidado**; si el estado ya no es el esperado no hay transición ni escritura.
+- Webhook repetido → `already_processed`, nada. Doble anulación → la segunda ve `refunded` (400/409), nada.
+- Vencimiento + pago tardío → son dos transiciones distintas (`pending → failed`, después `failed → completed`),
+  serializadas por el bloqueo de la compra; cada una revalida.
+- Escaneo repetido o el mismo código desde dos dispositivos → solo el `UPDATE … WHERE status = 'valid'` que afectó
+  1 fila suma.
+- Escaneo concurrente con una anulación: si el escaneo confirma primero, `voidPurchase` cuenta ese `used` y lo resta
+  al pasar a `refunded`; si la anulación confirma primero, el `UPDATE` del escaneo afecta 0 filas y no suma.
+
+**Contención y deadlocks (Postgres):** orden global de bloqueos `Purchase` → `Lot` (por id, como hoy) → `Ticket` →
+`SalesTotals` (cabecera, luego cubetas por `bucket`). Nadie bloquea otra cosa después de los totalizadores, y la
+reconstrucción solo toma la cabecera y lee: no hay ciclos. La cabecera es una fila caliente por evento (cada compra,
+pago y escaneo pasa por ella): se mantiene breve por ir al final de transacciones cortas; los escaneos ya son una
+transacción por escaneo. Con decenas de escrituras por segundo alcanza; si en el ensayo de Postgres (PC.12) aparece
+espera alta, la alternativa es sacar `admittedTickets` de la cabecera (sumar las `admit` en el front) — sin hacer ahora.
+
+## P-5. API [SEGURIDAD]
+Todas con `protect, eventManager` (admin u organizador de ese evento; staff 403, sin token 401, evento inexistente
+404), evento desde `req.managedEvent`, `Cache-Control: no-store`.
+
+**`GET /api/purchases/event/:eventId/stats`** — lee, no calcula:
+```jsonc
+{
+  "success": true,
+  "generatedAt": "ISO",
+  "rows": [ /* filas de SalesTotals del evento: kind, lotId, lotName, packSize, discountPercent y contadores
+               (los BIGINT como número entero) */ ],
+  "lots": [ { "id", "name", "position", "quantity", "ticketsAvailable", "locked" } ],  // withLots, en su orden
+  "packs": [ { "lotId", "quantity", "discountPercent" } ]
+}
+```
+Consultas: filas del evento (por el índice único) + lotes + packs. Si falla la lectura de totalizadores: 200 con
+`rows: null` y el panel muestra el aviso de hoy. No viaja `afterPrevious`.
+
+**`POST /api/purchases/event/:eventId/list`** — página de compras. Body JSON:
+`{ page?: 1..10000, pageSize?: 1..∞ (se usa como máximo 20), status?: "all"|"completed"|"pending"|"failed"|"refunded",
+q?: string ≤ 100 }`. Tipos estrictos (`page` "2" como texto → 400); `q` se recorta y `""` = sin búsqueda.
+Respuesta `{ success, purchases, page, pageSize, total, totalPages }`; cada compra con la **misma forma que hoy**.
+- Unidad = **compra**. Orden `createdAt DESC, id DESC`, `offset`. Página pasada del final → `purchases: []`.
+- Búsqueda (igual que hoy: nombre, email, `Purchase.lotName`, código de sus entradas), sin distinguir mayúsculas y
+  **sí acentos**: `lower(col) LIKE :p ESCAPE '!'`, con `!`, `%` y `_` escapados con `!`, y para el código
+  `EXISTS (SELECT 1 FROM "Tickets" t WHERE t."purchaseId" = "Purchase"."id" AND lower(t."code") LIKE :p ESCAPE '!')`.
+  Valores solo por `replacements`/`bind`. (SQLite: `lower` solo ASCII; Postgres: depende de `lc_ctype`.)
+- Consultas: `count`; ids de la página sin includes con `limit/offset`; las compras de esos ids con sus includes y
+  sin `limit` (≤ 4 por pedido, sin N+1, sin la subconsulta de Sequelize con `limit` + `hasMany`).
+- **`GET /api/purchases/event/:eventId`** queda como alias del POST sin body (página 1, `status: all`, 20 por página,
+  sin `q`, ignora la query): compatibilidad para tests y consumidores viejos. Ya no trae `stats`.
+
+**`GET /api/purchases/event/:eventId/export`** — CSV completo bajo demanda. Igual que el CSV de hoy (BOM, `;`, CRLF,
+una fila por entrada, mismas columnas y textos, orden de la lista y entradas por código), con la protección contra
+fórmulas en el servidor (`'` delante de `= + - @ \t \r`, comillas duplicadas), fechas en `es-AR` /
+`America/Argentina/Buenos_Aires`, `Content-Disposition: attachment; filename="compradores-<título saneado>.csv"`,
+lectura por tandas de 200 y escritura en streaming (error a mitad → `res.destroy()`). Auditoría
+**`PURCHASES_EXPORT`** (no estricta; `details: { rows }`, sin datos personales). El navegador lo baja con `fetch`
++ `Authorization` → `Blob`.
+
+El logger de desarrollo de `server.js` pasa a registrar `req.path` (no la query).
+
+## P-6. Inicialización, despliegue y detección de diferencias
+- **Al arrancar** (`server.js`, después de `sync`, `migrateEventsToLots` y `migrateStaffEvents`, **antes de
+  `listen`**): `initSalesTotals()` construye (`rebuildEvent(repair)`) cada evento que tiene compras y no tiene
+  cabecera. Idempotente: el segundo arranque no hace nada. Si falla, el servicio no arranca (como si fallara `sync`):
+  Render mantiene la versión anterior.
+- **Instancia vieja escribiendo mientras arranca la nueva:** la vieja no conoce la tabla, así que sus ventas,
+  vencimientos y escaneos de esa ventana (segundos a pocos minutos) no se suman. Por eso, **una vez**, a los
+  `SALES_TOTALS_RECHECK_MINUTES` (por defecto 10) de arrancar, se corre `rebuildEvent(repair)` de los eventos con
+  compras o entradas cambiadas desde 30 min antes del arranque (`updatedAt`). Hasta entonces los números de esos
+  eventos pueden estar cortos: aceptado y documentado.
+- **Detección:** cada diferencia que encuentra la verificación se registra como
+  `TOTALES_DESCUADRADOS evento=<id> cubetas=<n>` (sin datos personales) y se audita `SALES_TOTALS_REPAIR`.
+  Script `npm run totals:check -- [--event <id>] [--repair]` (solo lee si no se pasa `--repair`) para correr a mano,
+  en local o en el shell de Render. Verificación periódica: no por ahora (leería todas las compras, justo lo que se
+  quiere evitar); se puede sumar después si el chequeo posterior al deploy encuentra diferencias seguido.
+- Primer deploy: tabla e índices los crea `sync` sin `alter`; la carga inicial lee una vez todas las compras (por
+  evento, en tandas). Correr antes `npm run totals:check` en la copia local de Postgres del usuario (PC.12).
+
+## P-7. Frontend
+- `common.js`: `salesStatsFromTotals({ rows, lots, packs })` → el objeto `stats` del contrato E-4 (**sin cambiar**
+  `renderSalesStats`). Solo sumas de presentación: por tanda, Σ de sus filas `line` (vendidas, recaudado, en pago,
+  devueltas) y `admit`; desglose por (packSize, %) uniendo nombres; `packs = tickets / packSize`; `soldAs` = nombres
+  con ventas distintos del actual; lotes de filas sin lote actual → «Lote borrado» (nombre = el de `lastSaleAt` más
+  reciente); estado desde `ticketsAvailable`/`locked`; totales del evento = Σ tandas + cabecera; centavos → pesos.
+  Ninguna regla de negocio (qué cuenta como vendida) está en el front.
+- Los paneles: al abrir, piden `/stats` y la página 1 (`status: "completed"`) en paralelo; paginar, filtrar o buscar
+  solo pide `POST /list` (espera ~300 ms al tipear, filtro/búsqueda → página 1, descarta respuestas viejas);
+  paginador según PC.01; «Anular» recarga `/stats` y la página actual; «Exportar CSV» usa `/export`; se borra el
+  filtrado, la búsqueda y el armado del CSV en el navegador. El organizador no ve «Cortesías» (como hoy).
+
+## P-8. Archivos
+```
+backend/models/SalesTotal.js            NUEVO (PC.02)       backend/models/{Purchase,PurchaseItem,Ticket}.js  índices
+backend/utils/salesTotals.js            NUEVO: contribución, transiciones, upsert, rebuild/verify, init
+backend/scripts/totalsCheck.js          NUEVO + "totals:check" en package.json
+backend/utils/buyersQuery.js            NUEVO: validación del body, escape LIKE, where
+backend/utils/buyersCsv.js              NUEVO: celdas seguras, filas, fechas
+backend/controllers/purchaseController.js, courtesyController.js, checkinController.js, utils/purchases.js,
+  utils/migrateLots.js                  llamadas al módulo (P-4)
+backend/controllers/purchaseController.js + routes/purchaseRoutes.js   /stats, /list, /export, alias GET
+backend/server.js                       initSalesTotals antes de listen, rechequeo diferido, logger con req.path
+backend/scripts/seedDemo.js             NUEVO (PC.11): datos de prueba local
+frontend/common.js, adminGt/index.html, organizadorGt/index.html, panel.css
+docs/postgres-totalizadores.md          NUEVO (PC.11): guion para Postgres en la PC del usuario
+```
+`utils/salesStats.js` (`buildSalesStats`) queda **solo como oráculo de tests** (deja de usarse en producción).
+
+## P-9. Decisiones
+- **DP-1** Página = compra, hasta 20 (decidido). **DP-2** Totalizadores guardados en `SalesTotals`, un módulo único,
+  misma transacción, upsert atómico (decidido). **DP-3** Lotes y packs no se guardan: se leen en vivo, así sus ediciones
+  no escriben totalizadores. **DP-4** Claves en `bucket` canónico para un único que funcione con nulos. **DP-5** La
+  cabecera siempre primero y los totalizadores al final de la transacción (orden de bloqueo). **DP-6** Idempotencia por
+  estado de la compra bloqueada y por `UPDATE` condicional del ticket. **DP-7** Carga inicial antes de `listen` +
+  rechequeo único a los 10 min + script manual; sin chequeo periódico. **DP-8** Búsqueda por POST, sensible a acentos.
+  **DP-9** CSV en el servidor, auditado, hora de Argentina. **DP-10** `GET /event/:id` como alias sin `stats`.
+
+## P-10. Riesgos
+| Riesgo | Mitigación |
+|---|---|
+| Un punto de escritura olvidado (hoy o en el futuro) desvía los números | Todo pasa por `recordPurchaseTransition` / `recordTicketUse`; test de frescura por cada fila de P-4; test oráculo (incremental = reconstrucción = `buildSalesStats`); `totals:check` y rechequeo post-deploy |
+| Ventana de la instancia vieja en el deploy | Rechequeo con reparación a los 10 min (P-6) |
+| Fila caliente (cabecera) en un evento grande | Transacciones cortas, totalizadores al final; ensayo de carga en Postgres (PC.12); alternativa documentada |
+| Deadlocks | Orden global fijo de bloqueos (P-4); ensayo con escaneos + compras + anulaciones simultáneas en Postgres |
+| Diferencias SQLite / Postgres (`ON CONFLICT`, `GREATEST`/`MAX`, `BIGINT` como texto en `pg`) | Módulo con rama por dialecto mínima y probada en los dos; `Number()` al leer |
+| Tests que crean compras directo con `Purchase.create` quedan sin totalizar | Helper de test `rebuildEvent(repair)` después de sembrar datos a mano |
+| Falla de la carga inicial impide arrancar | Ensayo con copia local antes del deploy; mensaje claro en el log |
+| `SQLite` en memoria no admite transacciones simultáneas | La concurrencia real solo se prueba en Postgres (PC.12) |
+| ES.xx sin commit | Conviene aprobarlo y commitearlo (o trabajar en rama) antes de PC.xx |

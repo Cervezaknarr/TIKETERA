@@ -66,7 +66,10 @@ const Ticket = sequelize.define(
   },
   {
     // updatedAt se usa para la sincronización incremental de la app de staff
-    indexes: [{ fields: ["eventId", "updatedAt"] }],
+    indexes: [
+      { fields: ["eventId", "updatedAt"] },
+      { name: "tickets_purchase_id", fields: ["purchaseId"] },
+    ],
   }
 );
 

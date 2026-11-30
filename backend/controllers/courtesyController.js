@@ -5,6 +5,7 @@ const { sequelize } = require("../config/database");
 const { generateTicketCode } = require("../utils/ticketCode");
 const { audit } = require("../utils/audit");
 const { maskEmail } = require("../utils/redact");
+const { recordPurchaseTransition } = require("../utils/salesTotals");
 const { sendPurchaseEmail, voidPurchase } = require("./purchaseController");
 
 // Cortesías: entradas que el admin emite sin pasar por Mercado Pago. Son una compra
@@ -137,6 +138,7 @@ const createCourtesy = async (req, res) => {
         transaction,
         strict: true,
       });
+      await recordPurchaseTransition(created, null, "completed", transaction);
       return created;
     });
 
@@ -175,10 +177,14 @@ const updateCourtesy = async (req, res) => {
     if (recipient.name !== undefined && recipient.name !== courtesy.buyerName) changed.push("name");
     if (recipient.email !== undefined && recipient.email !== courtesy.buyerEmail) changed.push("email");
     if (changed.length) {
-      await courtesy.update({
-        ...(recipient.name !== undefined && { buyerName: recipient.name }),
-        ...(recipient.email !== undefined && { buyerEmail: recipient.email }),
-      });
+      await courtesy.update(
+        {
+          ...(recipient.name !== undefined && { buyerName: recipient.name }),
+          ...(recipient.email !== undefined && { buyerEmail: recipient.email }),
+        },
+        // silent: no cambia ningún número; así no se reconstruyen los totalizadores al arrancar
+        { silent: true }
+      );
       await audit(req, {
         action: "COURTESY_UPDATE",
         entityType: "Purchase",

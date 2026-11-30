@@ -5,6 +5,9 @@ const {
   handlePaymentWebhook,
   getSalesStatus,
   getEventPurchases,
+  getEventSalesTotals,
+  listEventPurchases,
+  exportEventPurchases,
   getPurchaseTickets,
   resendPurchaseEmail,
   voidPurchaseFromPanel,
@@ -18,8 +21,17 @@ router.post("/checkout", createCheckoutSession);
 router.post("/webhook", webhookLimiter(), handlePaymentWebhook);
 router.get("/tickets/:accessToken", ticketLinkLimiter(), getPurchaseTickets);
 
+// Los datos de compradores no se guardan en caché (tampoco las respuestas de error)
+const noStore = (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+};
+
 // Compradores de un evento: el admin o el organizador de ese evento
-router.get("/event/:eventId", protect, eventManager, getEventPurchases);
+router.get("/event/:eventId", noStore, protect, eventManager, getEventPurchases);
+router.get("/event/:eventId/stats", noStore, protect, eventManager, getEventSalesTotals);
+router.post("/event/:eventId/list", noStore, protect, eventManager, listEventPurchases);
+router.get("/event/:eventId/export", noStore, protect, eventManager, exportEventPurchases);
 router.post("/event/:eventId/:purchaseId/resend", protect, eventManager, resendPurchaseEmail);
 router.post("/event/:eventId/:purchaseId/void", protect, eventManager, voidPurchaseFromPanel);
 

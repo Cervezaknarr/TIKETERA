@@ -51,6 +51,7 @@ function renderNav() {
 function logout() { auth.set(null, null); shareWithScanner(null); renderNav(); go('events'); }
 
 function go(view, arg) {
+  closeBuyers();
   flash('');
   renderNav();
   if (!session.token) {
@@ -92,96 +93,21 @@ async function viewEvents() {
 }
 
 // ---------- Compradores ----------
-const purchaseStatus = { completed: 'Pagada', pending: 'Pendiente', failed: 'Rechazada', refunded: 'Reembolsada' };
-let buyers = { event: null, purchases: [] };
-
-async function viewBuyers(eventId) {
-  $('view').innerHTML = '<p class="muted">Cargando…</p>';
-  try {
-    const { purchases } = await api('/purchases/event/' + eventId, { auth: true });
-    buyers = { event: eventById(eventId), purchases };
-  } catch (err) { $('view').innerHTML = ''; return flash(err.message, 'err'); }
-
-  const paid = buyers.purchases.filter(p => p.status === 'completed');
-  const tickets = paid.flatMap(p => p.Tickets);
-  const stat = (label, value) => `<div class="card stat"><div class="muted">${label}</div><div class="statv">${value}</div></div>`;
-  $('view').innerHTML = `
-  <h2>${esc(buyers.event.title)}</h2>
-  <p class="muted">📅 ${esc(when(buyers.event.date))} · 📍 ${esc(buyers.event.location)}</p>
-  <div class="stats">
-    ${stat('Entradas vendidas', tickets.length)}
-    ${stat('Recaudado', money(paid.reduce((s, p) => s + Number(p.totalPrice), 0)))}
-    ${stat('Ingresaron', `${tickets.filter(t => t.status === 'used').length} / ${tickets.length}`)}
-    ${stat('Disponibles', buyers.event.ticketsAvailable)}
-  </div>
-  <div class="card">
-    <div class="toolbar">
-      <input id="bSearch" placeholder="Buscar por nombre, email o código" oninput="renderBuyers()">
-      <select id="bFilter" onchange="renderBuyers()">
-        <option value="completed">Pagadas</option>
-        <option value="all">Todas</option>
-        <option value="pending">Pendientes</option>
-        <option value="failed">Rechazadas</option>
-        <option value="refunded">Devueltas</option>
-      </select>
-      <button class="ghost" onclick="exportBuyersCsv()">Exportar CSV</button>
-    </div>
-    <div id="bList"></div>
-  </div>
-  ${backBtn}`;
-  renderBuyers();
-}
-
-function renderBuyers() {
-  const q = $('bSearch').value.trim().toLowerCase();
-  const filter = $('bFilter').value;
-  const list = buyers.purchases.filter(p =>
-    (filter === 'all' || p.status === filter) &&
-    (!q || [p.buyerName, p.buyerEmail, p.lotName || '', ...p.Tickets.map(t => t.code)].some(v => v.toLowerCase().includes(q)))
-  );
-  const time = (d) => new Date(d).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
-  $('bList').innerHTML = list.length ? `
-  <div class="table-wrap"><table>
-    <thead><tr><th>Comprador</th><th>Entradas</th><th>Total</th><th>Estado</th><th>Fecha</th><th></th></tr></thead>
-    <tbody>${list.map(p => `
-      <tr>
-        <td><b>${esc(p.buyerName)}</b><br><span class="muted">${esc(p.buyerEmail)}</span></td>
-        <td>${p.quantity}${p.lotName ? ` · <b>${esc(p.lotName)}</b>` : ''}${p.Tickets.length ? `<br>${p.Tickets.map(t => `<span class="tag ${t.status}" title="${t.status === 'used' ? 'Ingresó a las ' + time(t.usedAt) : ''}">${esc(t.code)}${t.status === 'used' ? ' ✓' : ''}</span>`).join(' ')}` : ''}</td>
-        <td>${money(p.totalPrice)}</td>
-        <td><span class="tag ${p.status}">${purchaseStatus[p.status]}</span></td>
-        <td class="muted">${new Date(p.createdAt).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</td>
-        <td class="actions">${p.status === 'completed' ? `<a href="/#/entradas/${esc(p.accessToken)}" target="_blank" rel="noopener">Ver entradas</a><br>
-          <button class="ghost" onclick="copyPurchaseLink('${esc(p.accessToken)}', this)">Copiar link</button>
-          <button class="ghost" data-email="${esc(p.buyerEmail)}" onclick="resendTicketsEmail('${buyers.event.id}', '${p.id}', this)">Enviar mail</button>
-          <button class="ghost danger" data-name="${esc(p.buyerName)}" onclick="voidPurchaseTickets('${buyers.event.id}', '${p.id}', this)">Anular</button>` : ''}</td>
-      </tr>`).join('')}
-    </tbody>
-  </table></div>
-  <p class="muted">${list.length} compra(s)</p>`
-  : '<p class="muted">No hay compras que coincidan.</p>';
-}
-
-// Una fila por entrada: sirve de lista de respaldo en papel para la puerta
-function exportBuyersCsv() {
-  // Una celda que empieza con = + - @ la tomaría Excel como fórmula: se antepone ' para que sea texto
-  const cell = (v) => {
-    const s = String(v ?? '');
-    return `"${(/^[=+\-@\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`;
-  };
-  const rows = [['Codigo', 'Lote', 'Estado entrada', 'Ingreso', 'Comprador', 'Email', 'Estado compra', 'Fecha compra']];
-  for (const p of buyers.purchases) {
-    for (const t of p.Tickets) {
-      rows.push([t.code, t.lotName || p.lotName || '', t.status === 'used' ? 'Ingresó' : t.status === 'void' ? 'Anulada' : 'Válida',
-        t.usedAt ? new Date(t.usedAt).toLocaleString('es-AR') : '', p.buyerName, p.buyerEmail,
-        purchaseStatus[p.status], new Date(p.createdAt).toLocaleString('es-AR')]);
-    }
-  }
-  const csv = '﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n'); // BOM + ; para que Excel lo abra bien
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = `compradores-${buyers.event.title.replace(/[^\w-]+/g, '_')}.csv`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+// La pantalla (pedidos, búsqueda, páginas y CSV) está en common.js, igual para el admin
+function viewBuyers(eventId) {
+  return showBuyers(eventId, {
+    loadEvent: async () => {
+      const event = eventById(eventId);
+      if (!event) throw new Error('No se encontró el evento. Entrá de nuevo desde «Mis eventos».');
+      return event;
+    },
+    renderStats: (stats) => renderSalesStats(stats),
+    page: (event, body) => `
+  <h2>${esc(event.title)}</h2>
+  <p class="muted">📅 ${esc(when(event.date))} · 📍 ${esc(event.location)}</p>
+  ${body}
+  ${backBtn}`,
+  });
 }
 
 // ---------- Staff del evento ----------

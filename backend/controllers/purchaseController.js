@@ -1,4 +1,4 @@
-const { Op } = require("sequelize");
+const { Op, QueryTypes } = require("sequelize");
 const Purchase = require("../models/Purchase");
 const Event = require("../models/Event");
 const Lot = require("../models/Lot");
@@ -8,6 +8,7 @@ const PurchaseItem = require("../models/PurchaseItem");
 const { sequelize } = require("../config/database");
 const { packUnitPrice } = require("../utils/packs");
 const { lockedLotIds } = require("../utils/tiers");
+const { withLots } = require("../utils/lots");
 const { itemsOf, pendingByLot, releaseStock, reserveItems } = require("../utils/purchases");
 const QRCode = require("qrcode");
 const { generateTicketCode } = require("../utils/ticketCode");
@@ -17,6 +18,9 @@ const { getProvider } = require("../utils/payments");
 const { paymentWindowMinutes } = require("../utils/paymentWindow");
 const { isSalesPaused } = require("../utils/paymentAccounts");
 const { audit } = require("../utils/audit");
+const { recordPurchaseTransition, readEventTotals } = require("../utils/salesTotals");
+const { parseListBody, buyersWhere } = require("../utils/buyersQuery");
+const buyersCsv = require("../utils/buyersCsv");
 
 // Formato básico de email (algo@dominio.tld, sin espacios); la validación real es que llegue el mail
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -43,10 +47,12 @@ const sendPurchaseEmail = async (purchaseId) => {
  * pasa a "refunded" y sus entradas que todavía no se usaron a "void", así el escáner las
  * rechaza. Las que ya entraron no se tocan. Va dentro de una transacción, con la compra
  * bloqueada. El update es condicional: si alguien escanea a la vez, o la entrada se
- * anula o ya entró, nunca las dos
+ * anula o ya entró, nunca las dos. Registra la transición en los totalizadores (una sola
+ * vez, acá): quien la llama no tiene que hacerlo
  * @returns {Promise<{ voided: number, used: number }>}
  */
 const voidPurchase = async (purchase, transaction) => {
+  const previous = purchase.status;
   purchase.status = "refunded";
   await purchase.save({ transaction });
   const [voided] = await Ticket.update(
@@ -54,6 +60,7 @@ const voidPurchase = async (purchase, transaction) => {
     { where: { purchaseId: purchase.id, status: "valid" }, transaction }
   );
   const used = await Ticket.count({ where: { purchaseId: purchase.id, status: "used" }, transaction });
+  await recordPurchaseTransition(purchase, previous, "refunded", transaction);
   return { voided, used };
 };
 
@@ -449,6 +456,7 @@ const createCheckoutSession = async (req, res) => {
         items.map((item) => ({ ...item, purchaseId: purchase.id })),
         { transaction }
       );
+      await recordPurchaseTransition(purchase, null, "pending", transaction);
       return { purchase, items };
     });
 
@@ -497,12 +505,20 @@ const createCheckoutSession = async (req, res) => {
       payment = await getProvider().createPayment({ purchase, event, items });
       purchase.paymentGatewayId = payment.gatewayId;
       purchase.paymentAccountId = payment.accountId || null;
-      await purchase.save();
+      // silent: no cambia ningún número; así la compra no queda más nueva que los totalizadores
+      await purchase.save({ silent: true });
     } catch (error) {
+      // Bloqueada y revalidada: si el barrido de vencidas llegó antes, no se libera dos veces
       await sequelize.transaction(async (transaction) => {
-        purchase.status = "failed";
-        await purchase.save({ transaction });
-        await releaseStock(purchase, transaction);
+        const current = await Purchase.findByPk(purchase.id, {
+          lock: transaction.LOCK.UPDATE,
+          transaction,
+        });
+        if (!current || current.status !== "pending") return;
+        current.status = "failed";
+        await current.save({ transaction });
+        await releaseStock(current, transaction);
+        await recordPurchaseTransition(current, "pending", "failed", transaction);
       });
       throw error;
     }
@@ -641,6 +657,7 @@ const handlePaymentWebhook = async (req, res) => {
           outcome = { id: purchase.id, eventId: purchase.eventId };
           return "paid_without_stock";
         }
+        const previous = purchase.status; // "pending", o "failed" si llegó tras vencer
         purchase.status = "completed";
         await purchase.save({ transaction });
 
@@ -655,6 +672,7 @@ const handlePaymentWebhook = async (req, res) => {
           }))
         );
         await Ticket.bulkCreate(tickets, { transaction });
+        await recordPurchaseTransition(purchase, previous, "completed", transaction);
         outcome = { id: purchase.id, eventId: purchase.eventId, confirmed: true, tickets: tickets.length };
 
         // El email se manda después del commit, así nunca llega una entrada que no existe
@@ -669,6 +687,7 @@ const handlePaymentWebhook = async (req, res) => {
 
         // Si el pago falló, devolver las entradas al inventario
         await releaseStock(purchase, transaction);
+        await recordPurchaseTransition(purchase, "pending", "failed", transaction);
       }
 
       return "processed";
@@ -775,57 +794,222 @@ const getSalesStatus = async (req, res) => {
   }
 };
 
+// Datos personales de compradores: en el log solo van la operación, el evento y el tipo de
+// error (los errores de la base traen el SQL con sus valores, por ejemplo el email buscado)
+const logBuyersError = (action, eventId, error) => {
+  const code = error.original && error.original.code ? ` (${error.original.code})` : "";
+  console.error(`Error al ${action} del evento ${eventId}: ${error.name}${code}`);
+};
+
 /**
- * @desc    Obtener todas las compras de un evento
- * @route   GET /api/purchases/event/:eventId
- * @access  Private
+ * @desc    Totalizadores de ventas guardados del evento, tal cual (no se calcula ni se agrupa
+ *          nada: las sumas las hace el frontend), más los lotes y paquetes actuales
+ * @route   GET /api/purchases/event/:eventId/stats
+ * @access  Private (admin u organizador del evento)
  */
-const getEventPurchases = async (req, res) => {
+const getEventSalesTotals = async (req, res) => {
+  const event = req.managedEvent;
   try {
-    const { eventId } = req.params;
-
-    // Buscar el evento
-    const event = await Event.findByPk(eventId);
-
-    if (!event) {
-      return res.status(404).json({
-        success: false,
-        message: "Evento no encontrado",
-      });
+    let rows = null;
+    try {
+      rows = await readEventTotals(event.id);
+    } catch (error) {
+      logBuyersError("leer los totalizadores", event.id, error);
     }
-
-    // El acceso (admin u organizador de este evento) lo verifica el middleware eventManager
-    // Buscar las compras del evento, con sus entradas para ver quién ya ingresó
-    const purchases = await Purchase.findAll({
-      where: { eventId },
-      include: [
-        {
-          model: Ticket,
-          attributes: ["code", "status", "holderName", "usedAt", "lotName"],
-        },
-        {
-          model: PurchaseItem,
-          as: "items",
-          attributes: ["lotName", "unitPrice", "quantity", "packSize", "discountPercent"],
-        },
-      ],
-      order: [
-        ["createdAt", "DESC"],
-        [Ticket, "code", "ASC"],
-      ],
+    const { lots, packs } = await withLots(event);
+    res.json({
+      success: true,
+      generatedAt: new Date().toISOString(),
+      rows,
+      lots: lots.map(({ id, name, position, quantity, ticketsAvailable, locked }) => ({
+        id, name, position, quantity, ticketsAvailable, locked,
+      })),
+      packs: packs.map(({ lotId, quantity, discountPercent }) => ({ lotId, quantity, discountPercent })),
     });
+  } catch (error) {
+    logBuyersError("obtener las estadísticas", event.id, error);
+    res.status(500).json({ success: false, message: "Error al obtener las estadísticas del evento" });
+  }
+};
+
+// Una página de compras: total, ids de la página (sin includes, así limit cuenta compras y no
+// filas del join) y después esas compras con sus entradas y líneas
+const sendBuyersPage = async (req, res, { page, pageSize, status, q }) => {
+  const eventId = req.managedEvent.id;
+  try {
+    const { where, bind } = buyersWhere({ eventId, status, q });
+    const from = `FROM "Purchases" AS "Purchase" WHERE ${where}`;
+    const [counted] = await sequelize.query(`SELECT COUNT(*) AS "total" ${from}`, {
+      bind,
+      type: QueryTypes.SELECT,
+    });
+    const total = Number(counted.total);
+
+    const ids = (
+      await sequelize.query(
+        `SELECT "Purchase"."id" AS "id" ${from} ` +
+          `ORDER BY "Purchase"."createdAt" DESC, "Purchase"."id" DESC ` +
+          `LIMIT $${bind.length + 1} OFFSET $${bind.length + 2}`,
+        { bind: [...bind, pageSize, (page - 1) * pageSize], type: QueryTypes.SELECT }
+      )
+    ).map((row) => row.id);
+
+    const purchases = ids.length
+      ? await Purchase.findAll({
+          where: { id: ids, eventId },
+          include: [
+            {
+              model: Ticket,
+              attributes: ["code", "status", "holderName", "usedAt", "lotId", "lotName"],
+            },
+            {
+              model: PurchaseItem,
+              as: "items",
+              attributes: ["lotId", "lotName", "unitPrice", "quantity", "packSize", "discountPercent"],
+            },
+          ],
+          order: [
+            ["createdAt", "DESC"],
+            ["id", "DESC"],
+            [Ticket, "code", "ASC"],
+          ],
+        })
+      : [];
 
     res.json({
       success: true,
       purchases,
+      page,
+      pageSize,
+      total,
+      totalPages: Math.ceil(total / pageSize),
     });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({
-      success: false,
-      message: "Error al obtener las compras del evento",
-      error: process.env.NODE_ENV === "development" ? error.message : undefined,
+    logBuyersError("listar las compras", eventId, error);
+    res.status(500).json({ success: false, message: "Error al obtener las compras del evento" });
+  }
+};
+
+/**
+ * @desc    Una página (hasta 20) de las compras del evento, con filtro y búsqueda. Va por POST
+ *          para que el texto buscado (puede ser un email) no quede en la URL
+ * @route   POST /api/purchases/event/:eventId/list
+ * @access  Private (admin u organizador del evento)
+ * @body    { page?, pageSize?, status?, q? }
+ */
+const listEventPurchases = async (req, res) => {
+  const params = parseListBody(req.body);
+  if (params.error) return res.status(400).json({ success: false, message: params.error });
+  return sendBuyersPage(req, res, params);
+};
+
+/**
+ * @desc    Primera página de las compras del evento (todas, sin búsqueda; ignora la query).
+ *          Compatibilidad: igual que el POST /list sin body. Las estadísticas van en /stats
+ * @route   GET /api/purchases/event/:eventId
+ * @access  Private (admin u organizador del evento)
+ */
+const getEventPurchases = async (req, res) => sendBuyersPage(req, res, parseListBody({}));
+
+const EXPORT_BATCH_SIZE = 200;
+
+// Tanda de compras (más nuevas primero) posteriores a `cursor`, con sus entradas por código
+const readExportBatch = async (eventId, cursor) => {
+  const where = { eventId };
+  if (cursor) {
+    where[Op.or] = [
+      { createdAt: { [Op.lt]: cursor.createdAt } },
+      { createdAt: cursor.createdAt, id: { [Op.lt]: cursor.id } },
+    ];
+  }
+  const purchases = await Purchase.findAll({
+    where,
+    attributes: ["id", "createdAt", "buyerName", "buyerEmail", "lotName", "status"],
+    order: [["createdAt", "DESC"], ["id", "DESC"]],
+    limit: EXPORT_BATCH_SIZE,
+  });
+  const tickets = purchases.length
+    ? await Ticket.findAll({
+        where: { purchaseId: purchases.map((p) => p.id) },
+        attributes: ["purchaseId", "code", "status", "usedAt", "lotName"],
+        order: [["code", "ASC"]],
+      })
+    : [];
+  const byPurchase = new Map(purchases.map((p) => [p.id, []]));
+  for (const ticket of tickets) byPurchase.get(ticket.purchaseId).push(ticket);
+  return { purchases, byPurchase };
+};
+
+// Escribir respetando la contrapresión; si el cliente se fue, no queda esperando
+const writeChunk = (res, chunk) =>
+  new Promise((resolve) => {
+    if (res.write(chunk) || res.destroyed || res.closed) return resolve();
+    const done = () => {
+      res.off("drain", done);
+      res.off("close", done);
+      resolve();
+    };
+    res.on("drain", done);
+    res.on("close", done);
+  });
+
+/**
+ * @desc    CSV con todas las entradas del evento (sin filtro ni búsqueda), generado por
+ *          tandas. Cada descarga queda auditada, sin datos personales
+ * @route   GET /api/purchases/event/:eventId/export
+ * @access  Private (admin u organizador del evento)
+ */
+const exportEventPurchases = async (req, res) => {
+  const event = req.managedEvent;
+  let closed = false;
+  res.once("close", () => {
+    closed = true;
+  });
+  let started = false;
+  let rows = 0;
+  const auditExport = (result) =>
+    audit(req, {
+      action: "PURCHASES_EXPORT",
+      entityType: "Event",
+      entityId: event.id,
+      eventId: event.id,
+      result,
+      details: { rows },
     });
+
+  try {
+    // La primera tanda se lee antes de responder: si falla, sale un 500 normal
+    let batch = await readExportBatch(event.id, null);
+    res.set({
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${buyersCsv.csvFileName(event.title)}"`,
+    });
+    started = true;
+    await writeChunk(res, buyersCsv.BOM + buyersCsv.csvLine(buyersCsv.HEADER));
+
+    while (batch.purchases.length && !closed) {
+      const lines = batch.purchases.flatMap((p) =>
+        buyersCsv.purchaseLines(p, batch.byPurchase.get(p.id))
+      );
+      if (lines.length) {
+        rows += lines.length;
+        await writeChunk(res, buyersCsv.EOL + lines.join(buyersCsv.EOL));
+      }
+      if (batch.purchases.length < EXPORT_BATCH_SIZE || closed) break;
+      batch = await readExportBatch(event.id, batch.purchases[batch.purchases.length - 1]);
+    }
+
+    // Antes de cerrar la respuesta, así el registro ya existe cuando termina la descarga
+    await auditExport(closed ? "failure" : "success");
+    res.end();
+  } catch (error) {
+    logBuyersError("exportar las compras", event.id, error);
+    if (!started) {
+      return res.status(500).json({ success: false, message: "Error al exportar las compras" });
+    }
+    await auditExport("failure");
+    // Con el archivo a medias se corta la conexión: no tiene que parecer completo
+    res.destroy();
   }
 };
 
@@ -899,6 +1083,9 @@ module.exports = {
   handlePaymentWebhook,
   getSalesStatus,
   getEventPurchases,
+  getEventSalesTotals,
+  listEventPurchases,
+  exportEventPurchases,
   getPurchaseTickets,
   resendPurchaseEmail,
   voidPurchaseFromPanel,

@@ -344,7 +344,6 @@ test("organizador: con sesión lista sus eventos escapando HTML y con las accion
     session,
     routes: {
       "GET /organizer/events": { body: { success: true, events: [EVENT] } },
-      "GET /purchases/event": { body: { success: true, purchases: [], buyers: [] } },
     },
   });
   load(env, "organizadorGt/index.html");

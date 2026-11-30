@@ -11,7 +11,9 @@ const { ensureAdmin } = require('./utils/admin');
 const { backfillSlugs } = require('./utils/slug');
 const Event = require('./models/Event');
 const AuditLog = require('./models/AuditLog');
+require('./models/SalesTotal'); // Registrar el modelo antes del sync para que cree su tabla
 const { migrateStaffEvents } = require('./utils/staffEvents');
+const { initSalesTotals, startSalesTotalsRecheck } = require('./utils/salesTotals');
 
 // Importar rutas
 const authRoutes = require("./routes/authRoutes");
@@ -76,7 +78,8 @@ app.use(express.urlencoded({ extended: true })); // Parsear solicitudes con form
 // Middleware para registrar solicitudes (útil para desarrollo)
 if (process.env.NODE_ENV !== "production") {
   app.use((req, res, next) => {
-    console.log(`${req.method} ${req.url}`);
+    // Solo la ruta: la query string puede traer datos personales
+    console.log(`${req.method} ${req.path}`);
     next();
   });
 }
@@ -145,6 +148,7 @@ const PORT = process.env.PORT || 5000;
 
 // Iniciar servidor
 const startServer = async () => {
+  const startedAt = new Date();
   try {
     // Verificar la conexión a la base de datos
     await testConnection();
@@ -172,6 +176,11 @@ const startServer = async () => {
     const staffMigrated = await migrateStaffEvents();
     if (staffMigrated) console.log(`Staff migrado a asignaciones por evento: ${staffMigrated}`);
 
+    // Totalizadores de ventas de los eventos que todavía no los tienen. Antes de atender:
+    // si falla, el servicio no arranca
+    const totalized = await initSalesTotals();
+    if (totalized) console.log(`Totalizadores de ventas construidos: ${totalized} evento(s)`);
+
     // Crear el primer admin si está configurado ADMIN_EMAIL
     await ensureAdmin();
 
@@ -182,6 +191,9 @@ const startServer = async () => {
 
     // Devolver al evento el cupo de las compras que nunca se pagaron
     startExpirationSweep();
+
+    // Lo que la instancia anterior haya vendido mientras arrancaba esta se corrige una vez
+    startSalesTotalsRecheck(startedAt);
   } catch (error) {
     console.error("Error al iniciar el servidor:", error);
     process.exit(1);

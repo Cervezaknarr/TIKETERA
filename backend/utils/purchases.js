@@ -5,6 +5,7 @@ const PurchaseItem = require("../models/PurchaseItem");
 const { sequelize } = require("../config/database");
 
 const { holdMinutes } = require("./paymentWindow");
+const { recordPurchaseTransition } = require("./salesTotals");
 
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -136,6 +137,7 @@ const releaseExpiredPurchases = async () => {
       purchase.status = "failed";
       await purchase.save({ transaction });
       await releaseStock(purchase, transaction);
+      await recordPurchaseTransition(purchase, "pending", "failed", transaction);
       released++;
     });
   }

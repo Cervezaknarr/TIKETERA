@@ -48,6 +48,8 @@ const PurchaseItem = sequelize.define("PurchaseItem", {
     type: DataTypes.DECIMAL(5, 2),
     allowNull: true,
   },
+}, {
+  indexes: [{ name: "purchase_items_purchase_id", fields: ["purchaseId"] }],
 });
 
 Purchase.hasMany(PurchaseItem, { foreignKey: "purchaseId", as: "items" });

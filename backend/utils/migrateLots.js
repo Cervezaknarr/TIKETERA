@@ -3,6 +3,7 @@ const Event = require("../models/Event");
 const Lot = require("../models/Lot");
 const Purchase = require("../models/Purchase");
 const { sequelize } = require("../config/database");
+const { rebuildEvent } = require("./salesTotals");
 
 /**
  * Los eventos creados antes de los lotes tenían un solo precio y cupo en el
@@ -48,6 +49,8 @@ const migrateEventsToLots = async () => {
         purchase.unitPrice = Number(purchase.totalPrice) / purchase.quantity;
         await purchase.save({ transaction });
       }
+      // Las compras cambiaron de lote: sus totalizadores se calculan de nuevo
+      if (purchases.length) await rebuildEvent(event.id, { repair: true, report: false, transaction });
       migrated++;
     });
   }
