@@ -128,7 +128,11 @@ const countFor = lot => isParking(lot) ? parkingCount() : ticketCount();
 const unitName = lot => isParking(lot) ? 'estacionamiento' : 'entrada';
 // Aclara que un lote o línea es de estacionamiento solo si su nombre no lo dice
 const needsParkingTag = x => isParking(x) && !/estacionamiento/i.test(x.name || x.lotName);
-const parkingNoticeHtml = e => `<p class="ev-parking-note" role="note"><b>${PARKING_NOT_INCLUDED}</b>${doorPriceNotice(e.parkingDoorPrice) ? ' ' + esc(doorPriceNotice(e.parkingDoorPrice)) : ''}</p>`;
+// `withPrice: false` en la lista de tandas, donde el precio en puerta va dentro de cada una
+const parkingNoticeHtml = (e, withPrice = true) => `<p class="ev-parking-note" role="note"><b>${PARKING_NOT_INCLUDED}</b>${withPrice && doorPriceNotice(e.parkingDoorPrice) ? ' ' + esc(doorPriceNotice(e.parkingDoorPrice)) : ''}</p>`;
+// Mensaje del precio en puerta dentro de la tanda de estacionamiento
+const lotDoorHtml = (lot, e) => isParking(lot) && doorPriceNotice(e.parkingDoorPrice)
+  ? `<span class="ev-lot-door">${esc(doorPriceNotice(e.parkingDoorPrice))}</span>` : '';
 const cartTotal = () => cartLines().reduce((s, x) => s + x.lot.price * x.quantity, 0) + packLines().reduce((s, x) => s + x.total, 0);
 // Entradas de un lote ya elegidas, sueltas o dentro de paquetes (comparten el mismo cupo)
 const lotInCart = lotId => (cart[lotId] || 0) + (currentEvent.packs || [])
@@ -167,7 +171,7 @@ async function viewBuy(id) {
       </div>`;
     const max = paused ? 0 : Math.min(l.ticketsAvailable, maxFor(l));
     return `
-      <div class="ev-lot ${max < 1 ? 'sold' : ''} ${cart[l.id] > 0 ? 'on' : ''}">
+      <div class="ev-lot ${isParking(l) ? 'ev-lot-parking' : ''} ${max < 1 ? 'sold' : ''} ${cart[l.id] > 0 ? 'on' : ''}">
         <span class="ev-lot-info">
           <span class="ev-lot-name">${esc(l.name)}</span>
           <span class="ev-lot-price">${l.ticketsAvailable < 1 ? `<span class="ev-soldtag">${isParking(l) ? 'Agotado' : 'Agotada'}</span>` : money(l.price)}</span>
@@ -178,6 +182,7 @@ async function viewBuy(id) {
             <output class="ev-qty" aria-live="polite">${cart[l.id] || 0}</output>
             <button type="button" class="ev-step" aria-label="Agregar ${isParking(l) ? 'un' : 'una'} ${unitName(l)} de ${esc(l.name)}" onclick="stepQty('${l.id}', 1)">+</button>
           </span></span>`}
+        ${lotDoorHtml(l, e)}
       </div>`;
   };
   const packCard = p => {
@@ -231,7 +236,7 @@ async function viewBuy(id) {
       <div class="ev-lots">${packs.map(packCard).join('')}</div>` : ''}
       <p class="ev-note">${paused ? 'Las ventas están pausadas momentáneamente. Volvé a intentar en unos minutos.' : anyFree ? `Podés combinar tipos de entrada. Hasta ${MAX_PER_PURCHASE} por compra.` : 'Las entradas de este evento están agotadas.'}</p>
       ${parkingLots.length ? `<h3 class="ev-subtitle">Estacionamiento</h3>
-      ${parkingNoticeHtml(e)}
+      ${parkingNoticeHtml(e, false)}
       <div class="ev-lots">${parkingLots.map(lotCard).join('')}</div>` : ''}
       <div class="ev-pay">
         <div class="ev-total"><small>Total</small><b id="bTotal"></b></div>

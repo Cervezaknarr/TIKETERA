@@ -135,7 +135,27 @@ const tierField = (id, afterPrevious, cls = '', first = false) => {
 // Tipo de lote: se elige al crearlo y no cambia. El estacionamiento no usa tandas
 const kindField = (attrs, kind = 'ticket') => `<div class="grow"><label>Tipo</label><select ${attrs}><option value="ticket" ${kind === 'ticket' ? 'selected' : ''}>Entrada</option><option value="parking" ${kind === 'parking' ? 'selected' : ''}>Estacionamiento</option></select></div>`;
 const parkingHelp = '<p class="muted">Los lotes de <b>estacionamiento</b> no incluyen la entrada, piden nombre y patente, tienen su propio tope por compra y se venden siempre a la vez.</p>';
-function toggleNewTier() { $('nTierRow').style.display = $('nKind').value === 'parking' ? 'none' : ''; }
+function toggleNewTier() {
+  const parking = $('nKind').value === 'parking';
+  $('nTierRow').style.display = parking ? 'none' : '';
+  $('nDoorRow').style.display = parking ? '' : 'none';
+}
+
+// Mensaje «en puerta sale $X»: se configura en la tanda de estacionamiento. El precio es del
+// evento (el mismo para todos sus estacionamientos) y no se cobra
+const doorPreview = (price) => doorPriceNotice(price)
+  ? `Se muestra en la tanda y en el email: «${esc(doorPriceNotice(price))}»`
+  : 'Vacío = no se muestra ningún precio en puerta.';
+const doorField = (id, price) => `<label for="${id}">Precio en puerta sin reserva ($)</label>
+  <input id="${id}" type="number" min="0.01" step="0.01" placeholder="20000" value="${price || ''}" data-prev="${price || ''}" oninput="previewDoor('${id}')">
+  <p class="muted" id="${id}_preview" style="margin:4px 0 8px">${doorPreview(price)}</p>`;
+function previewDoor(id) { $(id + '_preview').innerHTML = doorPreview($(id).value); }
+// Guarda el precio en puerta si el campo cambió
+async function saveDoorPrice(eventId, id) {
+  const field = $(id);
+  if (!field || field.value === (field.dataset?.prev ?? '')) return;
+  await api('/events/' + eventId, { method: 'PUT', auth: true, body: { parkingDoorPrice: field.value ? Number(field.value) : null } });
+}
 
 const lotNamesList = '<datalist id="lotNames"><option value="EARLY"><option value="VIP"><option value="General"><option value="Jugador"></datalist>';
 
@@ -175,9 +195,6 @@ async function viewEdit(id) {
       <input id="eMinAge" type="number" min="1" max="99" step="1" list="eAgeOpts" placeholder="Sin restricción" value="${ageOf(e) || ''}">
       <datalist id="eAgeOpts"><option value="16"><option value="18"><option value="21"><option value="23"></datalist>
       <p class="muted" style="margin:4px 0 12px">Muestra la etiqueta «+edad» en el evento. No cambia la compra. Vacío = sin etiqueta.</p>
-      <label>Precio del estacionamiento en puerta (opcional)</label>
-      <input id="eParkingPrice" type="number" min="0.01" step="0.01" placeholder="Sin aviso" value="${e.parkingDoorPrice || ''}">
-      <p class="muted" style="margin:4px 0 12px">Solo se muestra como aviso a quien compra estacionamiento: es lo que sale en puerta sin reserva previa, si queda lugar. El sistema no lo cobra.</p>
       <label>Organizador (opcional)</label>
       <select id="eOrganizer">
         <option value="">Sin organizador (lo manejo yo)</option>
@@ -204,6 +221,7 @@ async function viewEdit(id) {
         ${parkingHelp}
         ${lotNamesList}
         <div id="lotRows"></div>
+        <div id="doorRow" style="display:none">${doorField('eParkingPrice', '')}</div>
         <p><button type="button" class="ghost" onclick="addLotRow()">+ Agregar lote</button>
           <button type="button" class="ghost" onclick="addLotRow('Estacionamiento', 'parking')">+ Agregar estacionamiento</button></p>
         <p><button>Publicar</button> <button type="button" class="ghost" onclick="go('events')">Cancelar</button></p>
@@ -242,7 +260,7 @@ async function viewEdit(id) {
             <button type="button" class="ghost" title="Bajar" aria-label="Bajar" ${i === e.lots.length - 1 ? 'disabled' : ''} onclick="moveLot('${e.id}','${l.id}',1)">↓</button>
           </div>
         </div>
-        ${parking ? '' : `<div class="row lotrow">${tierField('lTier_' + l.id, l.afterPrevious, 'lTierEdit', l.id === ticketLots[0].id)}</div>`}
+        ${parking ? doorField('lDoor_' + l.id, e.parkingDoorPrice) : `<div class="row lotrow">${tierField('lTier_' + l.id, l.afterPrevious, 'lTierEdit', l.id === ticketLots[0].id)}</div>`}
         <p class="muted" style="margin:6px 0">Vendidas: <b>${sold}</b> · Disponibles: <b>${l.ticketsAvailable}</b>
           ${lotTags(l)}${parking ? ' <span class="tag">Estacionamiento</span>' : ''}</p>
         <button type="button" onclick="saveLot('${e.id}','${l.id}')">Guardar lote</button>
@@ -263,6 +281,7 @@ async function viewEdit(id) {
         ${kindField('id="nKind" onchange="toggleNewTier()"')}
       </div>
       <div class="row lotrow" id="nTierRow">${tierField('nTier', false, '', ticketLots.length === 0)}</div>
+      <div id="nDoorRow" style="display:none">${doorField('nDoor', e.parkingDoorPrice)}</div>
       <p class="muted" style="margin:0 0 8px">El lote nuevo queda al final de la lista.</p>
       <button type="button" onclick="addLotBtn('${e.id}')">Agregar lote</button>
     </div>
@@ -326,6 +345,9 @@ function addLotRow(name = '', kind = 'ticket') {
 // En el alta el orden es el del formulario: se mueven las filas, sin llamar a la API
 function syncRowArrows() {
   const rows = [...document.querySelectorAll('#lotRows .lotrow')];
+  // El precio en puerta solo se pide si hay algún estacionamiento
+  const door = $('doorRow');
+  if (door?.style) door.style.display = rows.some(r => r.querySelector('.lKind')?.value === 'parking') ? '' : 'none';
   let first = true; // todavía no apareció un lote de entradas
   rows.forEach((r, i) => {
     r.querySelector('.lot-up').disabled = i === 0;
@@ -443,6 +465,7 @@ async function saveLot(eventId, lotId) {
       name: $('lName_' + lotId).value, price: Number($('lPrice_' + lotId).value), quantity: Number($('lQty_' + lotId).value),
       ...(tier ? { afterPrevious: tierValue(tier.value) } : {}),
     }});
+    await saveDoorPrice(eventId, 'lDoor_' + lotId);
     await viewEdit(eventId);
     flash('Lote actualizado');
   } catch (err) { flash(err.message, 'err'); }
@@ -513,6 +536,7 @@ async function addLotBtn(eventId) {
       name: $('nName').value, price: Number($('nPrice').value), quantity: Number($('nQty').value),
       afterPrevious: kind === 'ticket' && tierValue($('nTier').value), kind,
     }});
+    if (kind === 'parking') await saveDoorPrice(eventId, 'nDoor');
     await viewEdit(eventId);
     flash('Lote agregado');
   } catch (err) { flash(err.message, 'err'); }

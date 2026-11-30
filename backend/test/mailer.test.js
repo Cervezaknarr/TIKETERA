@@ -95,3 +95,12 @@ test("la hora del evento va en 24 horas y en hora de Argentina", async () => {
   await sendTicketsEmail(data);
   for (const { body } of requests) assert.match(body.html, /30 de diciembre de 2026.{0,6}18:47 hs/);
 });
+
+test("el precio en puerta va destacado en el email del estacionamiento, una sola vez", async () => {
+  requests.length = 0;
+  await sendTicketsEmail(parkingData());
+  const [entry, parking] = requests.map((r) => r.body.html);
+  assert.equal(parking.split("en puerta sale $20.000").length - 1, 1);
+  assert.ok(parking.indexOf("en puerta sale") < parking.indexOf("cid:parking-1"), "antes del QR");
+  assert.doesNotMatch(entry, /en puerta sale/);
+});

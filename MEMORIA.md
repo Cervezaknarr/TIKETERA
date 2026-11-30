@@ -434,3 +434,13 @@ Reemplaza la forma de servir las estadísticas de la sección anterior. El contr
 - **Vuelta atrás:** la versión anterior con `alter=false` arranca, pero vende el estacionamiento como entrada. Con `alter=true` **borra** `Lots.kind`, `PurchaseItems.kind` y `StaffEvents.access`.
 - `alter` repetido suma restricciones e índices duplicados: volver a `false` apenas arranque.
 - **No cubierto:** copia de la base real, Render (CPU y memoria del plan), Mercado Pago, Resend y cámara.
+
+### Despliegue a producción (2026-11-30)
+- `main` y `prod` pasaron de 4a9c6ca a **45290f2** en un avance directo (push 23:18:55 UTC), con `DB_SYNC_ALTER=true` puesto por el usuario antes. Incluye Compradores (totalizadores y lista paginada), estacionamiento, vencimiento de tokens, CSV por filtro, comprobante y email de estacionamiento, y la tarjeta del admin. Las notas «sin commit / no desplegado» de arriba quedan como históricas.
+- **Verificado desde afuera a las 23:19:45 UTC:** versión nueva en línea, `/health` ok, páginas 200, el evento publicado conserva sus 3 lotes y 61 disponibles. No se vieron los logs de Render ni se hizo una compra.
+- **Pendiente del usuario:** revisar logs, compra de prueba y volver `DB_SYNC_ALTER=false`. Para volver atrás, esa variable en `false` primero (ver `docs/estacionamiento.md`).
+
+### Precio en puerta en la tanda de estacionamiento (2026-11-30, rama `estacionamiento`, subido a `origin/estacionamiento`, no desplegado)
+- Pedido del usuario: el campo pasó de los datos del evento a la tanda de estacionamiento; el mensaje se ve dentro de la tanda y destacado en el email. Sigue siendo un valor por evento. **Sin cambios de base:** no necesita `DB_SYNC_ALTER=true`.
+- En producción el lote «Estacionamiento» se creó con el precio en puerta vacío (consultado el 2026-11-30).
+- El usuario informó que `DB_SYNC_ALTER` seguía en `true`; se le recomendó volver a `false`.

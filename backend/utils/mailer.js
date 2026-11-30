@@ -1,6 +1,12 @@
 const { Resend } = require("resend");
 const QRCode = require("qrcode");
-const { NOT_INCLUDED, PASS_COLOR, PASS_QR_COLOR, parkingNotes } = require("./parking");
+const {
+  NOT_INCLUDED,
+  PASS_COLOR,
+  PASS_QR_COLOR,
+  parkingNotes,
+  doorPriceNotice,
+} = require("./parking");
 
 // El envío queda inactivo hasta que se configure RESEND_API_KEY
 const resend = process.env.RESEND_API_KEY
@@ -100,7 +106,9 @@ const parkingEmail = async ({ purchase, event, tickets, passes }) => {
       </div>`
     )
     .join("");
-  const notes = parkingNotes(event.parkingDoorPrice)
+  // El precio en puerta va destacado arriba, no entre las aclaraciones
+  const door = doorPriceNotice(event.parkingDoorPrice);
+  const notes = parkingNotes(null)
     .map((note) => `<li style="margin:0 0 6px">${esc(note)}</li>`)
     .join("");
 
@@ -114,6 +122,7 @@ const parkingEmail = async ({ purchase, event, tickets, passes }) => {
         </tr></table>
         <div style="border:2px solid ${PASS_COLOR};border-top:0;border-radius:0 0 16px 16px;padding:18px">
           <p style="margin:0 0 12px;background:#fff1de;border-radius:10px;padding:12px;text-align:center;font-size:17px"><b>⚠️ ${esc(NOT_INCLUDED)}</b><br><span style="font-size:14px">Cada persona necesita su propia entrada.</span></p>
+          ${door ? `<p style="margin:0 0 12px;border:2px solid ${PASS_COLOR};border-radius:10px;padding:12px;text-align:center;font-size:16px"><b>${esc(door)}</b></p>` : ""}
           <p>¡Hola ${esc(purchase.buyerName)}! ${passes.length === 1 ? "Este es tu comprobante" : "Estos son tus comprobantes"} de estacionamiento.</p>
           <p style="color:#6b7080">📅 ${esc(eventDate(event))}<br>📍 ${esc(event.location)}</p>
           ${passesHtml}

@@ -89,6 +89,8 @@ body:has(.site-foot) main { flex:1; width:100%; }
 .ev-subtitle { font-size:var(--fs-m); font-weight:700; margin:18px 0 8px; }
 /* Estacionamiento: aviso siempre visible, datos por vehículo y comprobante distinto de una entrada */
 .ev-parking-note { border-left:4px solid var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); border-radius:8px; padding:10px 12px; margin:0 0 10px; font-size:var(--fs-xs); text-align:left; }
+.ev-lot.ev-lot-parking { flex-wrap:wrap; }
+.ev-lot-door { flex:0 0 100%; margin-top:4px; padding:8px 10px; border-radius:8px; border:1px solid #a85b00; background:color-mix(in srgb,#a85b00 14%,transparent); color:var(--text); font-size:var(--fs-xs); font-weight:600; text-align:left; }
 .ev-vehicle { border:1px solid var(--border); border-radius:14px; padding:6px 12px 12px; margin:0 0 12px; min-width:0; }
 .ev-vehicle legend { font-weight:600; font-size:var(--fs-xs); padding:0 6px; }
 /* Comprobante de estacionamiento: naranja y con franja propia, para no confundirlo con una entrada */

@@ -70,7 +70,9 @@ test("cada pantalla tiene sus controles de estacionamiento", () => {
   for (const text of ["parkingNoticeHtml", "vehicleFields", "ESTACIONAMIENTO", "!issued && purchase.status === 'pending'"]) {
     assert.ok(site.includes(text), `sitio público: ${text}`);
   }
-  assert.match(read("adminGt/index.html"), /id="eParkingPrice"[\s\S]*id="nTierRow"/);
+  // El precio en puerta se configura junto al estacionamiento (alta, tanda existente y tanda nueva)
+  assert.match(read("adminGt/index.html"), /doorField\('eParkingPrice'[\s\S]*doorField\('lDoor_'[\s\S]*doorField\('nDoor'/);
+  assert.match(site, /lotDoorHtml\(l, e\)/);
   assert.match(read("organizadorGt/index.html"), /parking-price[\s\S]*saveStaffAccess/);
   const scanner = read("staffGt/index.html");
   for (const text of ["parking_pass", "PUEDE ESTACIONAR", "admitMatch", "vModes"]) {
