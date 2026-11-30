@@ -91,8 +91,29 @@ body:has(.site-foot) main { flex:1; width:100%; }
 .ev-parking-note { border-left:4px solid var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); border-radius:8px; padding:10px 12px; margin:0 0 10px; font-size:var(--fs-xs); text-align:left; }
 .ev-vehicle { border:1px solid var(--border); border-radius:14px; padding:6px 12px 12px; margin:0 0 12px; min-width:0; }
 .ev-vehicle legend { font-weight:600; font-size:var(--fs-xs); padding:0 6px; }
-.ev .card.ev-pass { border:3px dashed var(--accent); }
-.ev-pass-title { margin:0 0 4px; letter-spacing:3px; overflow-wrap:anywhere; }
+/* Comprobante de estacionamiento: naranja y con franja propia, para no confundirlo con una entrada */
+.ev .card.ev-pass { padding:0; overflow:hidden; border:2px solid #a85b00; }
+.ev-pass-band { display:flex; align-items:center; gap:14px; padding:14px 18px; background:#a85b00; color:#fff; text-align:left; }
+.ev-pass-p { flex:none; display:flex; align-items:center; justify-content:center; width:50px; height:50px; border-radius:12px; background:#fff; color:#a85b00; font-size:32px; font-weight:800; }
+.ev-pass-head { min-width:0; }
+.ev-pass-title { margin:0 0 2px; font-size:var(--fs-m); letter-spacing:2px; overflow-wrap:anywhere; }
+.ev-pass-body { padding:16px 18px 18px; }
+.ev-pass-alert { margin:0 0 12px; padding:10px 12px; border:2px solid #a85b00; border-radius:10px; background:color-mix(in srgb,#a85b00 16%,transparent); }
+.ev-pass-state { margin:0 0 8px; color:var(--muted); font-size:var(--fs-xs); }
+.ev-pass.used .qr, .ev-pass.void .qr { opacity:.2; }
+.ev-pass.used .ev-pass-state, .ev-pass.void .ev-pass-state { color:var(--err); font-weight:700; font-size:var(--fs-m); }
+.ev-plate { display:inline-flex; flex-direction:column; margin:14px 0 6px; padding:6px 24px; border:3px solid var(--text); border-radius:10px; }
+.ev-plate small { font-size:11px; letter-spacing:3px; color:var(--muted); }
+.ev-plate b { font-family:monospace; font-size:1.6rem; letter-spacing:3px; overflow-wrap:anywhere; }
+.ev-pass-holder { margin:4px 0 14px; }
+.ev-pass-notes { margin:0; padding:12px 0 0 18px; border-top:1px dashed var(--border); text-align:left; font-size:var(--fs-xs); color:var(--muted); }
+.ev-pass-notes li { margin-bottom:6px; }
+/* En celulares angostos «ESTACIONAMIENTO» tiene que entrar en una línea */
+@media (max-width:380px) {
+  .ev-pass-band { gap:10px; padding:12px; }
+  .ev-pass-p { width:40px; height:40px; font-size:26px; }
+  .ev-pass-title { font-size:.95rem; letter-spacing:.5px; }
+}
 /* Nombres largos de una sola palabra (como «Estacionamiento») no ensanchan la página */
 .ev-lot-info { min-width:0; }
 .ev-lot-name { overflow-wrap:anywhere; hyphens:auto; }

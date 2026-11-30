@@ -35,6 +35,12 @@ lo admite.
 
 El dispositivo de estacionamiento no descarga la lista de vehículos: funciona solo con señal.
 
+## Comprobante y email
+- El estacionamiento se envía en **un email aparte** del de las entradas (una compra mixta recibe dos; «Enviar mail»
+  manda los dos).
+- Comprobante naranja con «P», QR marrón oscuro (`PASS_QR_COLOR`), patente destacada y aclaraciones.
+- Las aclaraciones salen de `parkingNotes` (`utils/parking.js`); «mis entradas» las recibe en `parkingNotes`.
+
 ## Desplegar
 1. Copia de la base, sin ventas ni puerta en curso.
 2. `DB_SYNC_ALTER=true` para este deploy (cuatro columnas en tablas existentes; las tablas nuevas se crean solas).

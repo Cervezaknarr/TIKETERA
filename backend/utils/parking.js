@@ -72,7 +72,25 @@ const doorPriceNotice = (price) =>
     : `Sin reserva previa, el estacionamiento en puerta sale $${Number(price).toLocaleString("es-AR")}, ` +
       "sujeto a disponibilidad de lugar.";
 
+// El comprobante de estacionamiento se distingue de una entrada: naranja (como el modo del
+// escáner) y QR marrón oscuro, que conserva contraste de sobra sobre blanco para leerse
+const PASS_COLOR = "#a85b00";
+const PASS_QR_COLOR = { dark: "#5c2e00ff", light: "#ffffffff" };
+
+/** Aclaraciones del comprobante, para el email y «mis entradas» (además de NOT_INCLUDED) */
+const parkingNotes = (doorPrice) =>
+  [
+    "Mostrá este QR en el ingreso al estacionamiento. No sirve en la puerta del evento.",
+    "Vale para un vehículo y un solo ingreso: no lo compartas.",
+    "Si vas en otro auto, no hay problema: el comprobante está a nombre del titular.",
+    "Si no podés mostrar el QR, el personal puede buscarte por apellido o patente.",
+    doorPriceNotice(doorPrice),
+  ].filter(Boolean);
+
 module.exports = {
+  PASS_COLOR,
+  PASS_QR_COLOR,
+  parkingNotes,
   KINDS,
   PASS_STATUSES,
   ACCESS,

@@ -30,6 +30,8 @@ const {
   normalizePlate,
   NAME_ERROR,
   PLATE_ERROR,
+  PASS_QR_COLOR,
+  parkingNotes,
 } = require("../utils/parking");
 
 // Formato básico de email (algo@dominio.tld, sin espacios); la validación real es que llegue el mail
@@ -1254,6 +1256,7 @@ const getPurchaseTickets = async (req, res) => {
         expiresAt: purchase.status === "pending" ? paymentDeadline(purchase) : null,
       },
       event,
+      parkingNotes: passes.length ? parkingNotes(event.parkingDoorPrice) : [],
       parking: await Promise.all(
         passes.map(async (pass) => ({
           code: pass.code,
@@ -1261,7 +1264,7 @@ const getPurchaseTickets = async (req, res) => {
           holderName: pass.holderName,
           plate: pass.plate,
           lotName: pass.lotName,
-          qr: await QRCode.toDataURL(pass.code, { width: 300, margin: 2 }),
+          qr: await QRCode.toDataURL(pass.code, { width: 300, margin: 2, color: PASS_QR_COLOR }),
         }))
       ),
       tickets: await Promise.all(

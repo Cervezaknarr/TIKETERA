@@ -417,3 +417,8 @@ Reemplaza la forma de servir las estadísticas de la sección anterior. El contr
 - La lista muestra «Entradas» y «Estacionamiento» en columnas separadas; en eventos con estacionamiento hay un filtro «Mostrar».
 - **Cambio de comportamiento pedido por el usuario:** «Exportar CSV» baja lo filtrado (estado, tipo y búsqueda, todas las páginas), no todo el evento. Al abrir el estado es «Pagadas»: para la lista completa de respaldo en puerta hay que elegir «Todas».
 - `POST /api/purchases/event/:eventId/export` nuevo; el `GET` completo sigue igual pero los paneles ya no lo usan.
+
+### Comprobante y email de estacionamiento distintos (2026-11-30, rama `estacionamiento`, subido a `origin/estacionamiento`)
+- El estacionamiento sale en un email aparte (una compra mixta envía dos: cuenta doble en Resend) y su comprobante es naranja, con QR marrón y aclaraciones.
+- Corregido de paso: la hora del evento en los emails salía en 12 horas sin a. m./p. m. (18:47 se leía 06:47).
+- Sin probar: envío real, clientes de correo reales (Gmail, Outlook, celular) ni lectura del QR con cámara.

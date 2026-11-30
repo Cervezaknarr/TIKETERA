@@ -44,3 +44,54 @@ test("arma el email con un QR inline y el código de cada entrada", async () => 
   assert.match(body.html, /https:\/\/ticketera\.test\/#\/entradas\/abc123/);
   assert.match(body.html, /Juan &lt;b&gt;/); // el nombre se escapa
 });
+
+const parkingData = (extra = {}) => ({
+  purchase: { buyerName: "Ana", buyerEmail: "ana@test.com", accessToken: "tok", lotName: "1× VIP, 1× Playa" },
+  event: { title: "Fiesta", date: new Date(), location: "Salón", parkingDoorPrice: "20000.00" },
+  tickets: [{ code: "AAAAA-11111", lotName: "VIP" }],
+  passes: [{ code: "PPPPP-22222", lotName: "Playa", holderName: "Eva <i>", plate: "AB123CD" }],
+  ...extra,
+});
+
+test("entradas y estacionamiento salen en dos emails distintos, cada uno con lo suyo", async () => {
+  requests.length = 0;
+  assert.equal(await sendTicketsEmail(parkingData()), true);
+  assert.equal(requests.length, 2);
+  const [entry, parking] = requests.map((r) => r.body);
+
+  assert.equal(entry.subject, "Tus entradas para Fiesta");
+  assert.match(entry.html, /\(VIP\)/);
+  assert.match(entry.html, /estacionamiento te llega en un email aparte/);
+  assert.doesNotMatch(entry.html, /PPPPP-22222|AB123CD|Playa/);
+  assert.deepEqual(entry.attachments.map((a) => a.content_id), ["qr-1"]);
+
+  assert.match(parking.subject, /Estacionamiento para Fiesta \(no incluye la entrada\)/);
+  for (const text of [
+    "ESTACIONAMIENTO", "No incluye la entrada al evento.", "PATENTE", "AB123CD", "PPPPP-22222",
+    "un solo ingreso", "otro auto", "apellido o patente", "$20.000", "entradas te llegan en un email aparte",
+  ]) {
+    assert.ok(parking.html.includes(text), text);
+  }
+  assert.match(parking.html, /Eva &lt;i&gt;/);
+  assert.doesNotMatch(parking.html, /AAAAA-11111/);
+  assert.deepEqual(parking.attachments.map((a) => a.content_id), ["parking-1"]);
+});
+
+test("solo estacionamiento: un email, sin aviso en puerta si el evento no tiene precio", async () => {
+  requests.length = 0;
+  const data = parkingData({ tickets: [] });
+  data.event.parkingDoorPrice = null;
+  await sendTicketsEmail(data);
+  assert.equal(requests.length, 1);
+  const { subject, html } = requests[0].body;
+  assert.match(subject, /Estacionamiento/);
+  assert.doesNotMatch(html, /en puerta sale|email aparte/);
+});
+
+test("la hora del evento va en 24 horas y en hora de Argentina", async () => {
+  requests.length = 0;
+  const data = parkingData();
+  data.event.date = new Date("2026-12-30T21:47:00Z"); // 18:47 en Argentina
+  await sendTicketsEmail(data);
+  for (const { body } of requests) assert.match(body.html, /30 de diciembre de 2026.{0,6}18:47 hs/);
+});

@@ -508,7 +508,7 @@ async function viewTickets(token, tries = 0) {
   history.replaceState(null, '', '#/entradas/' + token);
   if (!tries) $('view').innerHTML = '<p class="muted">Cargando…</p>';
   try {
-    const { purchase, event, tickets, parking = [] } = await api('/purchases/tickets/' + encodeURIComponent(token));
+    const { purchase, event, tickets, parking = [], parkingNotes = [] } = await api('/purchases/tickets/' + encodeURIComponent(token));
     const passText = { valid: 'Válido', used: 'Ya ingresó', void: 'Anulado' };
     const issued = tickets.length + parking.length;
     const parkingBought = (purchase.items || []).filter(isParking).reduce((n, i) => n + i.quantity, 0);
@@ -533,15 +533,7 @@ async function viewTickets(token, tries = 0) {
         <img class="qr" src="${t.qr}" alt="QR ${esc(t.code)}">
         <p class="tcode">${esc(t.code)}</p>
       </div>`).join('')}
-      ${parking.map((v, i) => `
-      <div class="card ticket ev-pass" style="margin-top:14px">
-        <h3 class="ev-pass-title">ESTACIONAMIENTO</h3>
-        <div class="muted">${i + 1} de ${parking.length} · ${esc(v.lotName)} · ${passText[v.status]}</div>
-        <img class="qr" src="${v.qr}" alt="QR de estacionamiento ${esc(v.code)}">
-        <p class="tcode">${esc(v.code)}</p>
-        <p>${esc(v.holderName)}<br>Patente <b>${esc(v.plate)}</b></p>
-        ${parkingNoticeHtml(event)}
-      </div>`).join('')}
+      ${parking.map((v, i) => parkingCard(v, i, parking.length, passText[v.status], parkingNotes)).join('')}
       <p style="text-align:center"><button class="ghost" onclick="go('events')">${eventSlug ? 'Volver al evento' : 'Volver a eventos'}</button></p>
     </div>`;
     if (issued) rememberPurchase(token, event, purchase.quantity, parking.length);
@@ -551,6 +543,28 @@ async function viewTickets(token, tries = 0) {
       setTimeout(() => { if (location.hash === '#/entradas/' + token) viewTickets(token, tries + 1); }, 3000);
     }
   } catch (err) { $('view').innerHTML = ''; flash(err.message, 'err'); }
+}
+
+// Comprobante de estacionamiento: se ve distinto de una entrada (franja naranja, patente y sus
+// aclaraciones). Anulado o ya usado, el QR queda atenuado
+function parkingCard(v, i, total, state, notes) {
+  return `
+  <article class="card ticket ev-pass ${esc(v.status)}" style="margin-top:14px">
+    <div class="ev-pass-band">
+      <span class="ev-pass-p" aria-hidden="true">P</span>
+      <span class="ev-pass-head"><h3 class="ev-pass-title">ESTACIONAMIENTO</h3>
+        <small>Vehículo ${i + 1} de ${total} · ${esc(v.lotName)}</small></span>
+    </div>
+    <div class="ev-pass-body">
+      <p class="ev-pass-alert"><b>${PARKING_NOT_INCLUDED}</b></p>
+      <p class="ev-pass-state">${state}</p>
+      <img class="qr" src="${v.qr}" alt="QR de estacionamiento ${esc(v.code)}">
+      <p class="tcode">${esc(v.code)}</p>
+      <p class="ev-plate"><small>PATENTE</small><b>${esc(v.plate)}</b></p>
+      <p class="ev-pass-holder">Titular: <b>${esc(v.holderName)}</b></p>
+      <ul class="ev-pass-notes">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>
+    </div>
+  </article>`;
 }
 
 // Cuenta regresiva de la reserva: las entradas se guardan unos minutos mientras se paga
