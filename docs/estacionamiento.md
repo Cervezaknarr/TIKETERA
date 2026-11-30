@@ -52,6 +52,10 @@ En local, una base SQLite creada antes de este cambio **no sirve** con `DB_SYNC_
 `alter` borra las compras: usar una base nueva (`npm run seed:demo`).
 
 ## Revertir
+**Antes de volver atrás, `DB_SYNC_ALTER=false`.** Con `true`, la versión anterior arranca y **borra** `Lots.kind`,
+`PurchaseItems.kind` y `StaffEvents.access` (comprobado en el ensayo del 2026-11-30). Al volver a actualizar, los lotes
+de estacionamiento quedarían como entradas.
+
 El código anterior no conoce `kind`: **vendería los lotes de estacionamiento como entradas** y, al confirmarse un pago
 pendiente, emitiría entradas que dejan pasar a una persona. Antes de volver atrás: agotar esos lotes, esperar a que no
 queden compras pendientes que los incluyan y anotar los pases vendidos (el código anterior no los valida).

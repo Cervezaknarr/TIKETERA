@@ -844,7 +844,7 @@ Orden: (PC.01 ‖ PC.02) → PC.03 → PC.04 → PC.05 → PC.06 → PC.07 → P
 - **Aceptación:** con la base nueva, `npm run seed:demo` y el servidor local muestran los dos paneles con datos y `totals:check` sin diferencias; el guion es ejecutable paso a paso; no usa datos reales ni `.env` de prod.
 
 ### PC.12 — Ensayo en Postgres (lo corre el usuario con el guion)
-- **Agente:** tester (prepara y analiza) · **Dependencias:** PC.08, PC.11 · **Estado:** pendiente (sin Postgres en el contenedor)
+- **Agente:** tester (prepara y analiza) · **Dependencias:** PC.08, PC.11 · **Estado:** ensayo local hecho el 2026-11-30 en Postgres 17 y 18 (ver `MEMORIA.md`); no se probó con una copia de la base real ni en Render
 - **Descripción:** revisar el guion de PC.11 contra el plan y, cuando el usuario lo corra, analizar resultados: sin deadlocks, `totals:check` limpio después de la carga concurrente y de la ventana de deploy, tiempos de espera en la cabecera, acentos/mayúsculas en la búsqueda.
 - **Aceptación:** resultados anotados aquí, o «pendiente del usuario» con el guion revisado.
 
@@ -928,7 +928,7 @@ Orden: EC.00 → EC.01 → EC.02 → EC.03 → EC.04 → (EC.05 ‖ EC.06 ‖ EC
 - **Aceptación:** sin observaciones bloqueantes.
 
 ### EC.12 — Ensayo en Postgres (lo corre el usuario)
-- **Agente:** tester / devops · **Dependencias:** EC.10, EC.11 · **Estado:** pendiente
+- **Agente:** tester / devops · **Dependencias:** EC.10, EC.11 · **Estado:** ensayo local hecho el 2026-11-30 en Postgres 17 y 18 (ver `MEMORIA.md`); no se probó con una copia de la base real ni en Render
 - **Descripción:** arranque con `alter` sobre una base de la versión anterior, compras y escaneos simultáneos, `totals:check`, y ensayo de la reversión de EC-7.
 - **Aceptación:** resultados anotados, o «pendiente del usuario» con el guion.
 

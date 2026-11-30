@@ -426,3 +426,11 @@ Reemplaza la forma de servir las estadísticas de la sección anterior. El contr
 ### Aprobaciones [SEGURIDAD] (2026-11-30)
 - El usuario aprobó las pendientes de Compradores, estacionamiento, vencimiento de tokens y exportación por filtro (detalle en `TAREAS.md`). Siguen sin hacer la revisión independiente y el ensayo en Postgres.
 - Sin desplegar: `prod` y `main` siguen en 4a9c6ca. Para desplegar hay que poner `DB_SYNC_ALTER=true` en Render **antes** del push a `prod`.
+
+### Ensayo del despliegue en Postgres (2026-11-30, local, commit 26548a1 sobre la versión de `prod` 4a9c6ca)
+- **35 de 35 comprobaciones en Postgres 17.11 y 18.6:** arranque en modo producción con SSL y `DB_SYNC_ALTER=true` sobre una base creada por la versión de `prod`, datos existentes idénticos, columnas nuevas con sus valores por defecto, reinicios con `true` y `false`, compras simultáneas por los últimos lugares, doble escaneo, carga mixta sin errores y `totals:check` sin diferencias.
+- **Tests en Postgres:** parking, tokenExpiry, salesTotalsWrites, buyersList, buyersCsv y uiBuyersPage pasan. Dos aserciones propias de SQLite (comillas del SQL y decimales como texto) hubo que ajustarlas en la copia temporal; en el repo no se cambiaron.
+- **Con `DB_SYNC_ALTER=false` sobre la base vieja la versión nueva no arranca**; la anterior sigue arrancando después de ese intento.
+- **Vuelta atrás:** la versión anterior con `alter=false` arranca, pero vende el estacionamiento como entrada. Con `alter=true` **borra** `Lots.kind`, `PurchaseItems.kind` y `StaffEvents.access`.
+- `alter` repetido suma restricciones e índices duplicados: volver a `false` apenas arranque.
+- **No cubierto:** copia de la base real, Render (CPU y memoria del plan), Mercado Pago, Resend y cámara.
