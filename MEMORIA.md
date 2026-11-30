@@ -422,3 +422,7 @@ Reemplaza la forma de servir las estadísticas de la sección anterior. El contr
 - El estacionamiento sale en un email aparte (una compra mixta envía dos: cuenta doble en Resend) y su comprobante es naranja, con QR marrón y aclaraciones.
 - Corregido de paso: la hora del evento en los emails salía en 12 horas sin a. m./p. m. (18:47 se leía 06:47).
 - Sin probar: envío real, clientes de correo reales (Gmail, Outlook, celular) ni lectura del QR con cámara.
+
+### Aprobaciones [SEGURIDAD] (2026-11-30)
+- El usuario aprobó las pendientes de Compradores, estacionamiento, vencimiento de tokens y exportación por filtro (detalle en `TAREAS.md`). Siguen sin hacer la revisión independiente y el ensayo en Postgres.
+- Sin desplegar: `prod` y `main` siguen en 4a9c6ca. Para desplegar hay que poner `DB_SYNC_ALTER=true` en Render **antes** del push a `prod`.

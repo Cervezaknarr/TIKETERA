@@ -950,3 +950,14 @@ Orden: EC.00 → EC.01 → EC.02 → EC.03 → EC.04 → (EC.05 ‖ EC.06 ‖ EC
 - **Agente:** dev-backend / dev-frontend · **Dependencias:** rama `estacionamiento` (mismos archivos de paneles y organizador) · **Estado:** hecha, con tests, commiteada en `estacionamiento` [SEGURIDAD: falta aprobación y revisión independiente]
 - **Descripción:** `PaymentAccount.expiresOn`, `tokenExpiry`, ruta `PUT .../accounts/:id/expiry` y contador en los paneles. Pedido del usuario el 2026-11-30.
 - **Aceptación:** el contador distingue fecha cargada de estimación; solo admin u organizador del evento cambian la fecha; el token nunca sale del servidor. Despliegue: necesita `DB_SYNC_ALTER=true`.
+
+---
+
+## Aprobaciones [SEGURIDAD] — 2026-11-30
+
+El usuario dio por aprobadas las que estaban pendientes de: Compradores (ES.02, ES.03, PC.03 a PC.08, PC.11, PC.13),
+estacionamiento (EC.02 a EC.06), contador de vencimiento de tokens (TV.01) y la exportación de compradores por filtro.
+
+La aprobación no reemplaza las verificaciones que siguen pendientes: revisión independiente (EC.11), ensayo en
+Postgres (PC.12, EC.12) y pruebas manuales. Las tareas `[SEGURIDAD]` anteriores del plan de endurecimiento no se
+tocaron.
