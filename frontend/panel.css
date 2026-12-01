@@ -220,3 +220,92 @@ body.panel .bl-split .bl-parking .tag { margin:0 0 2px; }
   body.panel .bl-table td.bl-empty { display:none; }
   body.panel .bl-table .actions { min-width:0; }
 }
+
+/* Compradores en pestañas: Resumen (totales y tandas), Cobros (Mercado Pago) y Compras (lista).
+   Todo se carga igual; #bScreen[data-tab] decide qué se ve */
+body.panel .bt-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; margin:14px 0 18px; }
+body.panel .bt-bar .bl-update { margin:0; }
+body.panel .bt-tabs { display:inline-flex; gap:4px; padding:4px; max-width:100%; overflow-x:auto;
+  background:var(--card); border:1px solid var(--border); border-radius:980px; }
+body.panel .bt-tab { flex:none; min-height:40px; padding:8px 20px; border:0; border-radius:980px;
+  background:transparent; color:var(--muted); font-weight:600; }
+body.panel .bt-tab:hover { color:var(--text); }
+body.panel .bt-tab[aria-selected="true"] { background:var(--accent); color:#fff; }
+body.panel .bt-tab:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+body.panel #bScreen:not([data-tab="summary"]) #bStats,
+body.panel #bScreen:not([data-tab="fees"]) #bFees,
+body.panel #bScreen:not([data-tab="list"]) #bListCard { display:none; }
+body.panel .bt-panel > .ss:first-of-type, body.panel .fx .ss-stats { margin-top:4px; }
+body.panel .ss-stats + .ss { margin-top:22px; }
+
+/* Pestaña Cobros */
+body.panel .fx .ss-head { margin-bottom:12px; }
+body.panel .fx .ss-head .muted { font-size:.85rem; }
+body.panel .fx > .card, body.panel .fx > .fx-cols, body.panel .fx > .fx-tip { margin-top:14px; }
+body.panel .fx-sub { margin:0 0 10px; font-size:.8rem; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); }
+/* Neto destacado */
+body.panel .fx-hero { padding:20px; }
+body.panel .fx-hero-v { margin:2px 0 4px; font-size:2.4rem; font-weight:700; line-height:1.1; letter-spacing:-.02em;
+  color:var(--ok); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+body.panel .fx-hero-sub { margin:0 0 16px; font-size:.95rem; color:var(--muted); }
+body.panel .fx-hero-sub b { color:var(--text); font-variant-numeric:tabular-nums; }
+body.panel .fx-hero-sub b.fx-minus, body.panel .fx-minus { color:var(--err); }
+body.panel .fx-bar { display:flex; gap:2px; height:12px; border-radius:980px; overflow:hidden; background:var(--border); }
+body.panel .fx-bar span { display:block; min-width:4px; }
+body.panel .fx-fee { background:var(--accent); }
+body.panel .fx-fin { background:#bf5af2; }
+body.panel .fx-tax { background:#ff9f0a; }
+body.panel .fx-net { background:var(--ok); }
+body.panel .fx-legend { display:flex; flex-wrap:wrap; gap:6px 18px; list-style:none; margin:10px 0 0; padding:0; font-size:.85rem; color:var(--muted); }
+body.panel .fx-legend li { display:inline-flex; align-items:center; gap:6px; }
+body.panel .fx-legend b { color:var(--text); font-variant-numeric:tabular-nums; }
+body.panel .fx-dot { display:inline-block; flex:none; width:10px; height:10px; border-radius:50%; vertical-align:middle; }
+body.panel .fx-table th .fx-dot { margin-right:8px; }
+/* Liquidación y medios de pago, lado a lado */
+body.panel .fx-cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; align-items:start; }
+body.panel .fx-table { width:100%; border-collapse:collapse; font-size:.93rem; font-variant-numeric:tabular-nums; }
+body.panel .fx-table th, body.panel .fx-table td { padding:9px 0; border-bottom:1px solid var(--border); font-weight:400; }
+body.panel .fx-table th { text-align:left; color:var(--text); font-size:inherit; }
+body.panel .fx-table td { padding-left:12px; text-align:right; white-space:nowrap; }
+body.panel .fx-table small { font-size:.75rem; }
+body.panel .fx-table thead th { padding-top:0; font-size:.75rem; font-weight:600; color:var(--muted); }
+body.panel .fx-table thead th:not(:first-child) { text-align:right; }
+body.panel .fx-table tfoot th, body.panel .fx-table tfoot td { padding-top:12px; border-bottom:0; border-top:2px solid var(--text);
+  font-size:1.05rem; font-weight:700; }
+body.panel .fx-table tfoot .fx-money { color:var(--ok); }
+body.panel .fx-table tbody tr:last-child th, body.panel .fx-table tbody tr:last-child td { border-bottom:0; }
+body.panel .fx-methods tbody tr:last-child th, body.panel .fx-methods tbody tr:last-child td { border-bottom:0; }
+body.panel .fx-pct { color:var(--muted); font-size:.85rem; }
+body.panel .fx-money { white-space:nowrap; }
+body.panel .fx-tip { padding:12px 14px; border-radius:12px; font-size:.9rem;
+  background:color-mix(in srgb, #ff9f0a 12%, transparent); border:1px solid color-mix(in srgb, #ff9f0a 40%, transparent); }
+body.panel .fx > .ss-note { margin-top:12px; }
+body.panel .fx-sync { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; }
+body.panel .fx-sync p { margin:0; flex:1 1 260px; }
+body.panel .fx-sync .muted { display:block; margin-top:2px; font-size:.85rem; }
+body.panel .fx-sync [aria-disabled="true"] { opacity:.6; cursor:default; }
+
+/* Compras: acciones de cada fila en una columna de botones chicos (dos columnas si hay lugar) */
+body.panel .bl-table .actions { min-width:0; width:1%; }
+body.panel .bl-acts { display:grid; grid-template-columns:max-content; gap:4px; }
+body.panel .bl-split th, body.panel .bl-split td { padding-left:6px; padding-right:6px; }
+@media (min-width:1200px) { body.panel .bl-acts { grid-template-columns:repeat(2, max-content); } }
+body.panel .bl-table td[data-label="Fecha"] { min-width:5.5rem; }
+body.panel .bl-act { display:inline-flex; align-items:center; justify-content:center; min-height:30px; padding:3px 10px;
+  border:1px solid var(--accent); border-radius:980px; font-size:.8rem; white-space:nowrap; text-decoration:none;
+  color:var(--accent); background:transparent; }
+body.panel .bl-act.danger { color:var(--err); border-color:var(--err); }
+body.panel .bl-table td { vertical-align:top; }
+@media (max-width:560px) {
+  body.panel .bt-bar { margin:10px 0 14px; }
+  body.panel .bt-tabs { display:flex; width:100%; }
+  body.panel .bt-tab { flex:1 1 0; padding:8px 10px; }
+  body.panel .fx-hero { padding:16px; }
+  body.panel .fx-hero-v { font-size:2rem; }
+  body.panel .fx-cols { grid-template-columns:minmax(0,1fr); }
+  body.panel .fx-table { font-size:.88rem; }
+  body.panel .fx-table td { padding-left:8px; }
+  body.panel .bl-acts { grid-template-columns:repeat(2, minmax(0,1fr)); width:100%; }
+  body.panel .bl-table .actions { width:auto; }
+  body.panel .bl-act { min-height:44px; }
+}

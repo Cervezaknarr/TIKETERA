@@ -817,7 +817,8 @@ test("arranque real: si la carga inicial falla, el servicio no arranca", async (
   const file = path.join(TMP, "rota.sqlite");
   fs.copyFileSync(path.join(TMP, "totales.sqlite"), file);
   const url = `sqlite:${file}`;
-  const broken = new Sequelize(url, { logging: false });
+  // Con `storage` y no la URL: en Windows la "C:" de la ruta se tomaba como servidor
+  const broken = new Sequelize({ dialect: "sqlite", storage: file, logging: false });
   await broken.query('DROP TABLE "SalesTotals"');
   // Con `updatedAt`: la búsqueda de desactualizados funciona y lo que falla es la escritura
   await broken.query('CREATE TABLE "SalesTotals" ("id" TEXT, "eventId" TEXT, "bucket" TEXT, "updatedAt" TEXT)');

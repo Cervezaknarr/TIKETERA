@@ -385,14 +385,24 @@ function setBusy(el, busy) {
 
 const buyerTypes = { all: 'Entradas y estacionamiento', tickets: 'Solo entradas', parking: 'Solo estacionamiento' };
 // `withType`: el evento tiene estacionamiento y se puede filtrar por tipo
+// Tres pestañas (Resumen, Cobros, Compras). Se ocultan por CSS según `data-tab` de #bScreen: todo
+// se carga igual que antes, solo cambia qué se ve
+const buyersTabs = [['bTabSummary', 'summary', 'Resumen', 'bStats'], ['bTabFees', 'fees', 'Cobros', 'bFees'], ['bTabList', 'list', 'Compras', 'bListCard']];
 const buyersShell = (withType = false) => `
-  <p class="bl-update">
-    <button type="button" class="ghost" id="bRefresh">Actualizar</button>
-    <span class="muted" id="bUpdated"></span>
-  </p>
+  <div class="bt" id="bScreen" data-tab="summary">
+  <div class="bt-bar">
+    <div class="bt-tabs" role="tablist" aria-label="Secciones de compradores">
+      ${buyersTabs.map(([id, tab, label, panel], i) => `<button type="button" class="bt-tab" role="tab" id="${id}" data-tab="${tab}" aria-controls="${panel}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${label}</button>`).join('')}
+    </div>
+    <p class="bl-update">
+      <button type="button" class="ghost" id="bRefresh">Actualizar</button>
+      <span class="muted" id="bUpdated"></span>
+    </p>
+  </div>
   <p class="msg err hidden" id="bStatsWarn" role="alert"></p>
-  <div id="bStats" tabindex="-1"><p class="muted">Cargando estadísticas…</p></div>
-  <section class="card" aria-labelledby="bTitle">
+  <div id="bStats" class="bt-panel" role="tabpanel" aria-labelledby="bTabSummary" tabindex="-1"><p class="muted">Cargando estadísticas…</p></div>
+  <div id="bFees" class="bt-panel" role="tabpanel" aria-labelledby="bTabFees"><p class="muted">Cargando cobros…</p></div>
+  <section class="card bt-panel" id="bListCard" role="tabpanel" aria-labelledby="bTitle">
     <h3 id="bTitle">Compras</h3>
     <div class="toolbar bl-toolbar">
       <form class="bl-search" id="bForm" role="search" method="post" novalidate>
@@ -424,7 +434,44 @@ const buyersShell = (withType = false) => `
       <span class="bl-page" id="bPage"></span>
       <button type="button" class="ghost" id="bNext">Siguiente</button>
     </nav>
-  </section>`;
+  </section>
+  </div>`;
+
+// Pestaña elegida. Siempre abre en Resumen: en esta pantalla no se guarda nada en el navegador
+function selectBuyersTab(tab, { focus = false } = {}) {
+  if (!$('bScreen') || !buyersTabs.some(([, t]) => t === tab)) return;
+  $('bScreen').setAttribute('data-tab', tab);
+  for (const [id, t] of buyersTabs) {
+    const on = t === tab;
+    $(id).setAttribute('aria-selected', String(on));
+    $(id).setAttribute('tabindex', on ? '0' : '-1');
+    if (on && focus) $(id).focus();
+  }
+}
+
+function setupBuyersTabs() {
+  selectBuyersTab('summary');
+  const order = buyersTabs.map(([, t]) => t);
+  for (const [id, tab] of buyersTabs) {
+    $(id).addEventListener('click', () => selectBuyersTab(tab));
+    // Flechas, Inicio y Fin mueven entre pestañas (patrón de pestañas accesibles)
+    $(id).addEventListener('keydown', (ev) => {
+      const i = order.indexOf(tab);
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: order.length - 1 }[ev.key];
+      if (next === undefined) return;
+      ev.preventDefault();
+      selectBuyersTab(order[(next + order.length) % order.length], { focus: true });
+    });
+  }
+  // «Buscar comprador» (en Resumen) lleva a la pestaña Compras
+  $('bStats').addEventListener('click', (ev) => {
+    const link = ev.target && ev.target.closest && ev.target.closest('.ss-jump');
+    if (!link) return;
+    ev.preventDefault();
+    selectBuyersTab('list');
+    $('bSearch').focus();
+  });
+}
 
 // Abre la pantalla. Cada panel aporta cómo leer el evento, el encabezado y el pie (page), cómo
 // dibujar las estadísticas (renderStats) y la etiqueta extra de una fila (rowTag, opcional)
@@ -456,6 +503,7 @@ async function showBuyers(eventId, { loadEvent, page, renderStats, rowTag = () =
   $('bNext').addEventListener('click', () => turnBuyersPage(1));
   $('bRefresh').addEventListener('click', refreshBuyers);
   $('bExport').addEventListener('click', exportBuyers);
+  setupBuyersTabs();
   await reloadBuyers('first');
 }
 
@@ -463,8 +511,138 @@ async function showBuyers(eventId, { loadEvent, page, renderStats, rowTag = () =
 async function reloadBuyers(mode = 'reload') {
   const screen = buyersScreen;
   if (!screen) return;
-  const [stats, list] = await Promise.all([loadBuyersStats(), loadBuyersPage(screen.query, { mode })]);
+  const [stats, list] = await Promise.all([loadBuyersStats(), loadBuyersPage(screen.query, { mode }), loadBuyersFees()]);
   if (buyersScreen === screen && stats && list) $('bUpdated').textContent = 'Actualizado a las ' + clockTime();
+}
+
+// ---------- Cobros: comisión de Mercado Pago, impuestos y neto (solo informa) ----------
+const feePctOf = (part, whole) => whole ? (Math.round((part / whole) * 10000) / 100) : 0;
+const feePctText = (n) => `${Number(n).toLocaleString('es-AR')} %`;
+
+const paymentTypes = {
+  account_money: 'Dinero en cuenta', credit_card: 'Tarjeta de crédito', debit_card: 'Tarjeta de débito',
+  prepaid_card: 'Tarjeta prepaga', ticket: 'Efectivo', bank_transfer: 'Transferencia', atm: 'Cajero',
+  digital_currency: 'Moneda digital', digital_wallet: 'Billetera digital', other: 'Otro',
+};
+
+// Pestaña Cobros: neto destacado con la proporción de descuentos, la liquidación línea por
+// línea y lo cobrado por medio de pago
+function renderPaymentFees(f) {
+  const count = f && f.withDetail ? `<span class="muted">${f.withDetail} ${f.withDetail === 1 ? 'pago' : 'pagos'} con detalle</span>` : '';
+  const head = `<div class="ss-head"><h3 id="bFeesTitle">Cobros de Mercado Pago</h3>${count}</div>`;
+  const wrap = (body) => `<section class="fx" aria-labelledby="bFeesTitle">${head}${body}</section>`;
+  if (!f) return wrap('<p class="msg err" role="alert">No se pudo cargar el detalle de cobros. Tocá «Actualizar».</p>');
+  if (!f.paidPurchases) return wrap('<div class="card"><p class="muted">Todavía no hay compras pagas en este evento.</p></div>');
+
+  const sync = f.missing > 0 ? `<div class="card fx-sync">
+      <p>${f.withDetail ? `Faltan <b>${f.missing}</b> de ${f.paidPurchases} compras pagas.` : `Todavía no hay detalle de las <b>${f.paidPurchases}</b> compras pagas.`}
+        <span class="muted">Se consulta a Mercado Pago con la cuenta del evento.</span></p>
+      <button type="button" id="bFeesSync">Traer detalle de Mercado Pago</button>
+    </div>` : '';
+  if (!f.withDetail) return wrap(sync);
+
+  const deducted = f.gatewayFee + f.financingFee + f.taxes;
+  const pctOfGross = (amount) => feePctText(feePctOf(amount, f.gross));
+  // Descuentos con monto: [clase, etiqueta, aclaración, monto]
+  const cuts = [];
+  const cut = (cls, label, hint, amount) => { if (amount > 0) cuts.push([cls, label, hint, amount]); };
+  cut('fx-fee', 'Comisión de Mercado Pago', 'incluye IVA', f.gatewayFee);
+  cut('fx-fin', 'Costo de cuotas sin interés', '', f.financingFee);
+  for (const t of f.taxBreakdown) cut('fx-tax', t.label, 'retención', t.amount);
+
+  // Barra: neto y cada descuento, en proporción a lo cobrado
+  const slices = [['fx-net', 'Neto', f.net], ...cuts.map(([cls, label, , amount]) => [cls, label, amount])];
+  const bar = `<div class="fx-bar" role="img" aria-label="Neto ${pctOfGross(f.net)}, descuentos ${pctOfGross(deducted)}">${slices.map(([cls, , amount]) =>
+    `<span class="${cls}" style="width:${feePctOf(amount, f.gross)}%"></span>`).join('')}</div>`;
+  const legend = `<ul class="fx-legend">${slices.map(([cls, label, amount]) =>
+    `<li><span class="fx-dot ${cls}" aria-hidden="true"></span>${esc(label)} <b>${pctOfGross(amount)}</b></li>`).join('')}</ul>`;
+
+  const statement = `<table class="fx-table">
+      <tbody>
+        <tr><th scope="row">Cobrado por ventas</th><td class="fx-pct"></td><td class="fx-money">${money(f.gross)}</td></tr>
+        ${cuts.map(([cls, label, hint, amount]) => `<tr>
+          <th scope="row"><span class="fx-dot ${cls}" aria-hidden="true"></span>${esc(label)}${hint ? ` <small class="muted">${hint}</small>` : ''}</th>
+          <td class="fx-pct">${pctOfGross(amount)}</td><td class="fx-money fx-minus">−${money(amount)}</td></tr>`).join('')}
+      </tbody>
+      <tfoot><tr><th scope="row">Neto recibido</th><td class="fx-pct">${pctOfGross(f.net)}</td><td class="fx-money">${money(f.net)}</td></tr></tfoot>
+    </table>`;
+
+  const methods = (f.byMethod || []).length ? `<table class="fx-table fx-methods">
+      <thead><tr><th scope="col">Medio</th><th scope="col">Pagos</th><th scope="col">Cobrado</th><th scope="col">Descuento</th></tr></thead>
+      <tbody>${f.byMethod.map(m => `<tr>
+        <th scope="row">${esc(paymentTypes[m.type] || paymentTypes.other)}</th>
+        <td>${m.payments}</td><td class="fx-money">${money(m.gross)}</td><td class="fx-pct">${feePctText(feePctOf(m.deducted, m.gross))}</td>
+      </tr>`).join('')}</tbody>
+    </table>` : '<p class="muted">Sin datos del medio de pago.</p>';
+
+  const notInscribed = f.taxBreakdown.some(t => /no inscripto/i.test(t.label)) ? `<p class="fx-tip">
+      <b>Retención de Ingresos Brutos como no inscripto.</b> Mercado Pago aplica la alícuota más alta. Si la cuenta
+      se inscribe (o carga su inscripción en Mercado Pago), la retención suele bajar y se puede descontar en la declaración.</p>` : '';
+
+  return wrap(`
+    <div class="card fx-hero">
+      <div class="fx-hero-main">
+        <div class="muted">Neto recibido</div>
+        <div class="fx-hero-v">${money(f.net)}</div>
+        <p class="fx-hero-sub">de <b>${money(f.gross)}</b> cobrados · descuentos <b class="fx-minus">−${money(deducted)}</b> (${pctOfGross(deducted)})</p>
+      </div>
+      ${bar}
+      ${legend}
+    </div>
+    ${notInscribed}
+    <div class="fx-cols">
+      <div class="card"><h4 class="fx-sub">Liquidación</h4>${statement}</div>
+      <div class="card"><h4 class="fx-sub">Por medio de pago</h4>${methods}</div>
+    </div>
+    <p class="ss-note">Montos informados por Mercado Pago en cada pago. Las compras devueltas no se cuentan.${f.withoutNet ? ` ${f.withoutNet} pago(s) sin neto informado.` : ''}</p>
+    ${sync}`);
+}
+
+async function loadBuyersFees() {
+  const screen = buyersScreen;
+  if (!screen) return null;
+  try {
+    const fees = await api('/purchases/event/' + screen.eventId + '/payment-fees', { auth: true });
+    if (buyersScreen !== screen) return null;
+    $('bFees').innerHTML = renderPaymentFees(fees);
+    const sync = $('bFeesSync');
+    if (sync) sync.addEventListener('click', syncBuyersFees);
+    return true;
+  } catch {
+    if (buyersScreen === screen) $('bFees').innerHTML = renderPaymentFees(null);
+    return false;
+  }
+}
+
+async function syncBuyersFees() {
+  const screen = buyersScreen;
+  const btn = $('bFeesSync');
+  if (!screen || !btn || btn.getAttribute('aria-disabled')) return;
+  setBusy(btn, true);
+  btn.textContent = 'Consultando a Mercado Pago…';
+  try {
+    // El servidor trae de a 25. Las que no encuentra o fallan se saltean (skip) para
+    // seguir con el resto, hasta que no quede ninguna sin consultar
+    let updated = 0, notFound = 0, failed = 0, r;
+    for (let round = 0; round < 400; round++) {
+      r = await api('/purchases/event/' + screen.eventId + '/payment-fees/sync',
+        { method: 'POST', auth: true, body: { skip: notFound + failed } });
+      if (buyersScreen !== screen) return;
+      updated += r.updated; notFound += r.notFound; failed += r.failed;
+      btn.textContent = `Consultando a Mercado Pago… (${updated})`;
+      if (r.remaining <= 0 || r.unsupported) break;
+    }
+    const parts = [`Se trajo el detalle de ${updated} compra(s).`];
+    if (notFound) parts.push(`${notFound} sin pago aprobado en Mercado Pago.`);
+    if (failed) parts.push(`${failed} no se pudieron consultar: probá de nuevo más tarde.`);
+    flash(parts.join(' '), failed ? 'err' : undefined);
+    await Promise.all([loadBuyersFees(), loadBuyersPage(screen.query, { mode: 'reload' })]);
+  } catch (err) {
+    if (buyersScreen !== screen) return;
+    flash(err.message, 'err');
+    setBusy(btn, false);
+    btn.textContent = 'Traer detalle de Mercado Pago';
+  }
 }
 
 async function refreshBuyers() {
@@ -654,6 +832,15 @@ async function loadBuyersPage(query, { mode, retried = false } = {}) {
   return true;
 }
 
+// Debajo del total de una compra: lo que recibió el vendedor y, al pasar el mouse, el desglose
+function feeNote(fee) {
+  if (!fee) return '';
+  const detail = (fee.details || []).map(d => `${d.label}: −${money(d.amount)}`).join('\n');
+  const net = fee.netAmount === null || fee.netAmount === undefined ? null : Number(fee.netAmount);
+  const label = net === null ? `Descuentos: −${money(Number(fee.gatewayFee) + Number(fee.financingFee) + Number(fee.taxes))}` : `Neto ${money(net)}`;
+  return `<br><small class="muted" title="${esc(detail)}">${label}</small>`;
+}
+
 // Filas de la lista (data-label y role: en celular cada fila se ve como tarjeta)
 // Con estacionamiento (`parkingEvent`, o algún vehículo en la página) va en su propia columna.
 // Con el filtro de tipo (`type`) se muestra solo la columna elegida
@@ -665,10 +852,12 @@ function buyersTable(purchases, eventId, rowTag, parkingEvent = false, type) {
   const code = (t) => `<span class="tag ${esc(t.status)}" title="${t.status === 'used' ? 'Ingresó a las ' + time(t.usedAt) : ''}">${esc(t.code)}${t.status === 'used' ? ' ✓<span class="ss-sr"> ingresó</span>' : t.status === 'void' ? '<span class="ss-sr"> anulada</span>' : ''}</span>`;
   const actions = (p) => {
     const name = esc(p.buyerName);
-    return `<a href="/#/entradas/${esc(p.accessToken)}" target="_blank" rel="noopener" aria-label="Ver entradas de ${name}">Ver entradas</a><br>
-          <button class="ghost" aria-label="Copiar link de ${name}" onclick="copyPurchaseLink('${esc(p.accessToken)}', this)">Copiar link</button>
-          <button class="ghost" aria-label="Enviar mail a ${name}" data-email="${esc(p.buyerEmail)}" onclick="resendTicketsEmail('${eventId}', '${p.id}', this)">Enviar mail</button>
-          <button class="ghost danger" aria-label="Anular entradas de ${name}" data-name="${name}"${(p.parkingPasses || []).length ? ' data-parking="1"' : ''} onclick="voidPurchaseTickets('${eventId}', '${p.id}', this)">Anular</button>`;
+    return `<div class="bl-acts">
+          <a class="bl-act" href="/#/entradas/${esc(p.accessToken)}" target="_blank" rel="noopener" aria-label="Ver entradas de ${name}">Ver entradas</a>
+          <button class="ghost bl-act" aria-label="Copiar link de ${name}" onclick="copyPurchaseLink('${esc(p.accessToken)}', this)">Copiar link</button>
+          <button class="ghost bl-act" aria-label="Enviar mail a ${name}" data-email="${esc(p.buyerEmail)}" onclick="resendTicketsEmail('${eventId}', '${p.id}', this)">Enviar mail</button>
+          <button class="ghost danger bl-act" aria-label="Anular entradas de ${name}" data-name="${name}"${(p.parkingPasses || []).length ? ' data-parking="1"' : ''} onclick="voidPurchaseTickets('${eventId}', '${p.id}', this)">Anular</button>
+        </div>`;
   };
   const passState = { pending: 'sin pagar', valid: '', used: 'ingresó', void: 'anulado' };
   const parkingPass = (s) => {
@@ -707,7 +896,7 @@ function buyersTable(purchases, eventId, rowTag, parkingEvent = false, type) {
       <tr role="row">
         <td role="cell"><b>${esc(p.buyerName)}</b>${rowTag(p)}<br><span class="muted">${esc(p.buyerEmail)}</span></td>
         ${showTickets ? cell(entries(p), split ? 'Entradas' : '') : ''}${showParking ? cell(parking(p), 'Estacionamiento') : ''}
-        <td role="cell" data-label="Total">${money(p.totalPrice)}</td>
+        <td role="cell" data-label="Total">${money(p.totalPrice)}${feeNote(p.fee)}</td>
         <td role="cell"><span class="tag ${esc(p.status)}">${purchaseStatus[p.status]}</span></td>
         <td role="cell" class="muted" data-label="Fecha">${new Date(p.createdAt).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</td>
         <td role="cell" class="actions">${p.status === 'completed' ? actions(p) : ''}</td>

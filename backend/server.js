@@ -12,6 +12,7 @@ const { backfillSlugs } = require('./utils/slug');
 const Event = require('./models/Event');
 const AuditLog = require('./models/AuditLog');
 require('./models/SalesTotal'); // Registrar el modelo antes del sync para que cree su tabla
+require('./models/PaymentFee'); // Ídem: detalle de comisiones e impuestos de cada pago
 const { migrateStaffEvents } = require('./utils/staffEvents');
 const { initSalesTotals, startSalesTotalsRecheck } = require('./utils/salesTotals');
 

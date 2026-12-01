@@ -34,6 +34,7 @@ Plataforma de venta de entradas para eventos con QR y control de acceso.
 | 2026-10-20 | **Mercado Pago** (Checkout Pro) implementado: preferencia de pago, webhook verificado contra su API |
 | 2026-10-20 | Helper HTTP compartido (`utils/payments/http.js`): timeout de 10 s y 3 intentos ante errores de red o 5xx |
 | 2026-10-20 | Tests de pagos con la API de las pasarelas simulada: 33 pasan |
+| 2026-12-01 | **Detalle de cobro de Mercado Pago** en Compradores (admin y organizador): comisión, cuotas, impuestos (IIBB) y neto por compra y por evento. Tabla nueva `PaymentFee` (no requiere `alter`). Surgió porque un cliente veía descuentos de más del 6 %: un pago real (Buenos Aires, al instante) mostró 7,99 % de comisión (6,60 % + IVA) y 3 % de SIRTAC como **no inscripto**. Compradores pasa a pestañas (Resumen, Cobros, Compras). Arreglo de SQLite en Windows (`storage` en vez de la ruta en la URL): pasan los 604 tests |
 
 ### Preparación para publicar en Render (2026-10-20)
 - **Se pausó la prueba de pagos** hasta tener la web publicada: con una URL fija ya no hace falta ngrok.

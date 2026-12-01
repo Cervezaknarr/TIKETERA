@@ -508,7 +508,7 @@ for (const panel of PANELS) {
     assert.match(html, /<label for="bFilter">Estado<\/label>/);
     assert.match(env.get("bList").innerHTML, /ABC123/);
     assert.deepEqual(env.calls.filter((c) => c.includes("/purchases/")).sort(),
-      ["GET /purchases/event/e1/stats", "POST /purchases/event/e1/list"], "un pedido de cada cosa");
+      ["GET /purchases/event/e1/payment-fees", "GET /purchases/event/e1/stats", "POST /purchases/event/e1/list"], "un pedido de cada cosa");
   });
 
   for (const [caso, rows] of [["rows: null", { rows: null }], ["una respuesta sin rows", { rows: undefined }]]) {

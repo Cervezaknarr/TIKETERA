@@ -14,6 +14,7 @@ const { request } = require("./http");
 const { paymentWindowMinutes } = require("../paymentWindow");
 const { tokenOfAccount } = require("../paymentAccounts");
 const { decrypt } = require("../secrets");
+const { mercadoPagoBreakdown } = require("../feeBreakdown");
 
 const API = "https://api.mercadopago.com";
 
@@ -165,6 +166,8 @@ module.exports = {
     const status = STATUS_MAP[payment.status];
     if (!payment.external_reference || !status) return null;
 
+    // Comisión, impuestos y neto del pago aprobado (solo informa)
+    const fees = mercadoPagoBreakdown(payment);
     return {
       gatewayId: String(payment.external_reference),
       status,
@@ -173,6 +176,28 @@ module.exports = {
       // Cuenta con la que se consultó el pago (UUID validado); el controlador la
       // compara con la de la compra
       accountId: acc || null,
+      ...(fees ? { fees } : {}),
     };
+  },
+
+  /**
+   * Buscar el pago aprobado de una compra (por external_reference) con la cuenta que la
+   * cobró, para traer su comisión e impuestos. Sirve para compras anteriores al detalle
+   * @returns {Promise<object|null>} desglose (utils/paymentFees.js) o null si no hay pago aprobado
+   */
+  async fetchPayment(purchase) {
+    if (!purchase.paymentGatewayId) return null;
+    const config = await getConfig(purchase.paymentAccountId || null);
+    const query = new URLSearchParams({
+      external_reference: String(purchase.paymentGatewayId),
+      sort: "date_created",
+      criteria: "desc",
+      limit: "20",
+    });
+    const data = await api(config, `/v1/payments/search?${query}`, { method: "GET" }, "la búsqueda del pago");
+    const approved = (data.results || []).find(
+      (p) => p.status === "approved" && String(p.external_reference) === String(purchase.paymentGatewayId)
+    );
+    return approved ? mercadoPagoBreakdown(approved) : null;
   },
 };

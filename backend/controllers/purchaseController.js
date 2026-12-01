@@ -22,6 +22,8 @@ const { recordPurchaseTransition, readEventTotals } = require("../utils/salesTot
 const { parseListBody, buyersWhere } = require("../utils/buyersQuery");
 const buyersCsv = require("../utils/buyersCsv");
 const ParkingPass = require("../models/ParkingPass");
+const PaymentFee = require("../models/PaymentFee");
+const { recordPaymentFee, eventFeeSummary, syncEventFees } = require("../utils/paymentFees");
 const {
   isParking,
   maxParkingPerPurchase,
@@ -677,6 +679,7 @@ const handlePaymentWebhook = async (req, res) => {
     // transacción con la compra bloqueada, y solo se procesa si sigue en "pending"
     let mismatchPurchaseId = null;
     let outcome = null; // { id, eventId, ...details } para auditar tras el commit
+    let paidPurchase = null; // compra con el pago aprobado, para guardar su comisión tras el commit
     const result = await sequelize.transaction(async (transaction) => {
       const purchase = await Purchase.findOne({
         where: { paymentGatewayId },
@@ -730,6 +733,7 @@ const handlePaymentWebhook = async (req, res) => {
         });
         return "voided";
       }
+      if (status === "approved" && purchase.status === "completed") paidPurchase = purchase;
       if (purchase.status !== "pending" && !lateApproval) return "already_processed";
 
       if (status === "approved") {
@@ -772,6 +776,7 @@ const handlePaymentWebhook = async (req, res) => {
           { where: { purchaseId: purchase.id, status: "pending" }, transaction }
         );
         await recordPurchaseTransition(purchase, previous, "completed", transaction);
+        paidPurchase = purchase;
         outcome = {
           id: purchase.id,
           eventId: purchase.eventId,
@@ -814,6 +819,11 @@ const handlePaymentWebhook = async (req, res) => {
         success: false,
         message: "Compra no encontrada",
       });
+    }
+
+    // Comisión e impuestos del pago (solo informa; si falla, se puede traer desde el panel)
+    if (paidPurchase && (result === "processed" || result === "already_processed")) {
+      await recordPaymentFee(paidPurchase, notification.fees || null);
     }
 
     if (result === "processed" && outcome && outcome.confirmed) {
@@ -979,6 +989,11 @@ const sendBuyersPage = async (req, res, { page, pageSize, status, q, type }) => 
               attributes: ["id", "purchaseId", "code", "status", "holderName", "plate", "usedAt", "lotName"],
               order: [["code", "ASC"]],
             },
+            {
+              model: PaymentFee,
+              as: "fee",
+              attributes: ["grossAmount", "gatewayFee", "financingFee", "taxes", "netAmount", "details", "paymentMethod", "installments"],
+            },
           ],
           order: [
             ["createdAt", "DESC"],
@@ -1022,6 +1037,39 @@ const listEventPurchases = async (req, res) => {
  * @access  Private (admin u organizador del evento)
  */
 const getEventPurchases = async (req, res) => sendBuyersPage(req, res, parseListBody({}));
+
+/**
+ * @desc    Lo que descontó la pasarela en las compras pagas del evento: comisión, cuotas,
+ *          impuestos y neto recibido (solo de las compras con el detalle guardado)
+ * @route   GET /api/purchases/event/:eventId/payment-fees
+ * @access  Private (admin u organizador del evento)
+ */
+const getEventPaymentFees = async (req, res) => {
+  const event = req.managedEvent;
+  try {
+    res.json({ success: true, ...(await eventFeeSummary(event.id)) });
+  } catch (error) {
+    logBuyersError("leer las comisiones", event.id, error);
+    res.status(500).json({ success: false, message: "Error al obtener el detalle de cobros" });
+  }
+};
+
+/**
+ * @desc    Traer de la pasarela el detalle de las compras pagas que no lo tienen
+ *          (de a 25 por llamada)
+ * @route   POST /api/purchases/event/:eventId/payment-fees/sync
+ * @access  Private (admin u organizador del evento)
+ */
+const syncEventPaymentFees = async (req, res) => {
+  const event = req.managedEvent;
+  try {
+    const skip = Number.isInteger(req.body && req.body.skip) && req.body.skip >= 0 ? req.body.skip : 0;
+    res.json({ success: true, ...(await syncEventFees(event.id, { skip })) });
+  } catch (error) {
+    logBuyersError("traer las comisiones", event.id, error);
+    res.status(500).json({ success: false, message: "No se pudo consultar a la pasarela" });
+  }
+};
 
 const EXPORT_BATCH_SIZE = 200;
 
@@ -1350,6 +1398,8 @@ module.exports = {
   getSalesStatus,
   getEventPurchases,
   getEventSalesTotals,
+  getEventPaymentFees,
+  syncEventPaymentFees,
   listEventPurchases,
   exportEventPurchases,
   exportFilteredPurchases,

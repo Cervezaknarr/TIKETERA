@@ -26,7 +26,10 @@ const openTestDb = async (dbArg) => {
   const target = parseDbTarget(dbArg, process.env.INIT_CWD || process.cwd());
   // SQLite crearía un archivo vacío
   if (target.file && !fs.existsSync(target.file)) throw new ScriptError("El archivo de --db no existe");
-  const sequelize = new Sequelize(target.url, { dialect: target.dialect, logging: false });
+  // SQLite con `storage`: con la ruta dentro de la URL, en Windows se abría otro archivo (ver config/database.js)
+  const sequelize = target.file
+    ? new Sequelize({ dialect: "sqlite", storage: target.file, logging: false })
+    : new Sequelize(target.url, { dialect: target.dialect, logging: false });
   try {
     await assertTestData(sequelize);
     return sequelize;

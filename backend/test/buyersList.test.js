@@ -180,14 +180,16 @@ test("cada compra tiene la misma forma que antes, con líneas y entradas complet
     ],
     order: [["createdAt", "DESC"], [Ticket, "code", "ASC"]],
   });
+  // `fee` (detalle de cobro de la pasarela) es un campo agregado después: se compara aparte
   const normalize = (purchases) =>
-    JSON.parse(JSON.stringify(purchases)).map((p) => ({
+    JSON.parse(JSON.stringify(purchases)).map(({ fee, ...p }) => ({
       ...p,
       items: p.items.map(({ id, ...i }) => i).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
       Tickets: p.Tickets.map(({ id, ...x }) => x),
     }));
   const res = await list(event, {});
   assert.deepEqual(normalize(res.purchases), normalize(before));
+  assert.ok(res.purchases.every((p) => "fee" in p), "cada compra trae su detalle de cobro (o null)");
   assert.equal(res.total, 3, "la unidad es la compra, no la línea ni la entrada");
   assert.deepEqual(res.purchases.map((p) => p.Tickets.length), [2, 0, 8]);
   for (const p of res.purchases) {

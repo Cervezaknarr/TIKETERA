@@ -6,6 +6,8 @@ const {
   getSalesStatus,
   getEventPurchases,
   getEventSalesTotals,
+  getEventPaymentFees,
+  syncEventPaymentFees,
   listEventPurchases,
   exportEventPurchases,
   exportFilteredPurchases,
@@ -36,6 +38,9 @@ router.post("/event/:eventId/list", noStore, protect, eventManager, listEventPur
 router.get("/event/:eventId/export", noStore, protect, eventManager, exportEventPurchases);
 router.post("/event/:eventId/export", noStore, protect, eventManager, exportFilteredPurchases);
 router.put("/event/:eventId/parking/:passId", noStore, protect, eventManager, updateParkingPass);
+// Comisión, impuestos y neto de lo cobrado por la pasarela
+router.get("/event/:eventId/payment-fees", noStore, protect, eventManager, getEventPaymentFees);
+router.post("/event/:eventId/payment-fees/sync", noStore, protect, eventManager, syncEventPaymentFees);
 router.post("/event/:eventId/:purchaseId/resend", protect, eventManager, resendPurchaseEmail);
 router.post("/event/:eventId/:purchaseId/void", protect, eventManager, voidPurchaseFromPanel);
 

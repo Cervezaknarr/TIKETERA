@@ -158,6 +158,28 @@ cabecera `Authorization`, y guardarlo desde un `Blob`.
   fallo antes de empezar responde 500 con JSON.
 - Queda auditado como `PURCHASES_EXPORT` (cantidad de filas, sin datos personales).
 
+## Cobros de la pasarela: comisión, impuestos y neto
+
+Solo informa: no cambia compras ni totalizadores. El detalle se guarda en `PaymentFee` (una fila por compra) al llegar
+el webhook de un pago aprobado, o al pedirlo con `sync`. Mismos permisos que el resto (admin u organizador del
+evento, `no-store`).
+
+| Ruta | Respuesta |
+|---|---|
+| `GET /api/purchases/event/:eventId/payment-fees` | `{ paidPurchases, withDetail, missing, gross, gatewayFee, financingFee, taxes, net, withoutNet, taxBreakdown: [{ label, amount }], byMethod: [{ type, payments, gross, deducted }], deductedPercent }` |
+| `POST /api/purchases/event/:eventId/payment-fees/sync` | Cuerpo opcional `{ skip }`. `{ updated, notFound, failed, remaining }`: busca en la pasarela (de a 25) las compras pagas sin detalle, salteando las primeras `skip` (las ya consultadas sin resultado) |
+
+- `byMethod.type`: `account_money`, `credit_card`, `debit_card`, `prepaid_card`, `ticket`, `bank_transfer`, `atm`,
+  `digital_currency`, `digital_wallet` u `other`.
+- Para ver qué informa Mercado Pago de un pago puntual: `node scripts/mpPaymentPeek.js <número de operación>` con
+  `MP_ACCESS_TOKEN` en la consola (solo lee; no muestra datos del comprador).
+
+- Suma solo compras `completed` (sin cortesías ni total 0): una devuelta deja de contar.
+- `gatewayFee` es la comisión como la informa Mercado Pago (`fee_details`, con su IVA). Los impuestos con nombre
+  salen de `charges_details`; lo que no cierra con `net_received_amount` queda como «Otros descuentos».
+- La lista (`POST .../list`) trae en cada compra `fee` (`grossAmount`, `gatewayFee`, `financingFee`, `taxes`,
+  `netAmount`, `details`, `paymentMethod`, `installments`) o `null`.
+
 ## Acciones sobre una compra (sin cambios)
 
 | Ruta | Cuerpo | Respuesta |

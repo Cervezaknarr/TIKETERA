@@ -154,7 +154,8 @@ test("público: mapBlock usa mapQuery y si no hay cae al lugar; escapa el títul
   const env = makeEnv();
   env.run(read("common.js"), "common.js");
   // La página pública arranca con router/carrito; se extrae solo mapBlock del script en línea
-  const src = inlineScripts(read("index.html")).join("\n").match(/function mapBlock\(e\) \{[\s\S]*?\n\}\n/);
+  // \r?\n: en Windows (core.autocrlf) los archivos tienen fin de línea CRLF
+  const src = inlineScripts(read("index.html")).join("\n").match(/function mapBlock\(e\) \{[\s\S]*?\r?\n\}\r?\n/);
   assert.ok(src, "mapBlock no encontrada en index.html");
   env.run(src[0], "mapBlock");
   const block = (e) => env.run(`mapBlock(${JSON.stringify(e)})`);

@@ -90,8 +90,10 @@ for (const panel of PANELS) {
     const opening = env.open();
     await flush();
 
-    const expected = panel === "adminGt" ? ["GET /events/e1", STATS, LIST] : [STATS, LIST];
-    assert.deepEqual(env.keys(), expected, "los dos pedidos salen sin esperarse");
+    // Además sale el detalle de cobros de Mercado Pago, que carga y falla por su cuenta
+    const FEES = "GET /purchases/event/e1/payment-fees";
+    const expected = panel === "adminGt" ? ["GET /events/e1", STATS, LIST, FEES] : [STATS, LIST, FEES];
+    assert.deepEqual(env.keys(), expected, "los pedidos salen sin esperarse");
     for (const call of env.calls) assert.equal(call.headers.Authorization, "Bearer tok-secreto", call.key);
     assert.deepEqual(lastList(env), query());
     assert.match(env.html("view"), /Fiesta de Primavera/);
