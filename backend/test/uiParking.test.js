@@ -146,3 +146,20 @@ test("lista de compras: entradas y estacionamiento en columnas separadas", () =>
   // Sin estacionamiento en el evento ni en la página, la tabla es la de siempre
   assert.doesNotMatch(render([onlyTickets], false), /Estacionamiento|bl-split/);
 });
+
+test("«Guardar datos del evento» también guarda el precio en puerta escrito en una tanda", () => {
+  const source = read("adminGt/index.html").match(/function changedDoorPrice\(\) \{[\s\S]*?\r?\n\}/)[0];
+  const price = (fields) => {
+    const ctx = { currentLotIds: ["a", "b", "c"], $: (id) => fields[id] || null };
+    vm.createContext(ctx);
+    return vm.runInContext(`${source}; changedDoorPrice()`, ctx);
+  };
+  const field = (value, prev = "") => ({ value, dataset: { prev } });
+  assert.equal(price({ lDoor_b: field("20000"), nDoor: field("") }), 20000);
+  assert.equal(price({ lDoor_b: field("", "20000"), lDoor_c: field("20000", "20000") }), null, "vaciarlo lo quita");
+  assert.equal(price({ nDoor: field("18000", "20000") }), 18000);
+  assert.equal(price({ lDoor_a: field("25000", "20000"), lDoor_b: field("25000", "20000") }), 25000);
+  assert.equal(price({ lDoor_a: field("20000", "20000"), nDoor: field("20000", "20000") }), undefined, "sin cambios");
+  assert.equal(price({}), undefined, "evento sin estacionamiento");
+  assert.throws(() => price({ lDoor_a: field("1000"), lDoor_b: field("2000") }), /uno solo/);
+});

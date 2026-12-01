@@ -430,6 +430,18 @@ function previewMap() {
   }, 500);
 }
 
+// Precio en puerta escrito en una tanda de estacionamiento (o en «Agregar un lote») sin guardar:
+// «Guardar datos del evento» también lo guarda. undefined = nadie lo cambió
+function changedDoorPrice() {
+  const changed = [...currentLotIds.map(id => 'lDoor_' + id), 'nDoor']
+    .map(id => $(id))
+    .filter(field => field?.dataset && field.value !== field.dataset.prev);
+  const values = [...new Set(changed.map(field => field.value))];
+  if (values.length > 1) throw new Error('Escribiste precios en puerta distintos: es uno solo para todo el evento');
+  if (!values.length) return undefined;
+  return values[0] ? Number(values[0]) : null;
+}
+
 async function submitEvent(ev, id) {
   ev.preventDefault();
   const body = {
@@ -452,6 +464,10 @@ async function submitEvent(ev, id) {
     }));
   }
   try {
+    if (id) {
+      const price = changedDoorPrice();
+      if (price !== undefined) body.parkingDoorPrice = price;
+    }
     await api(id ? '/events/' + id : '/events', { method: id ? 'PUT' : 'POST', auth: true, body });
     if (id) { await viewEdit(id); flash('Evento actualizado'); }
     else { go('events'); flash('Evento creado'); }

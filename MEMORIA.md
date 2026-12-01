@@ -444,3 +444,10 @@ Reemplaza la forma de servir las estadísticas de la sección anterior. El contr
 - Pedido del usuario: el campo pasó de los datos del evento a la tanda de estacionamiento; el mensaje se ve dentro de la tanda y destacado en el email. Sigue siendo un valor por evento. **Sin cambios de base:** no necesita `DB_SYNC_ALTER=true`.
 - En producción el lote «Estacionamiento» se creó con el precio en puerta vacío (consultado el 2026-11-30).
 - El usuario informó que `DB_SYNC_ALTER` seguía en `true`; se le recomendó volver a `false`.
+
+### Despliegue del precio en puerta en la tanda (2026-11-30)
+- `main` y `prod` en **a50c43f** (push 23:58:54 UTC), pedido por el usuario. Sin cambios de base.
+- Verificado desde afuera; no se vieron logs de Render. Falta que el usuario cargue el precio en puerta del evento «6D - CULP» (estaba vacío) y confirme que `DB_SYNC_ALTER` quedó en `false`.
+
+### Precio en puerta con cualquiera de los dos botones (2026-12-01, publicado en `main` y `prod`)
+- Corregido: «Guardar datos del evento» descartaba sin avisar el precio escrito en la tanda; ahora también lo guarda. Solo frontend, sin cambios de base.

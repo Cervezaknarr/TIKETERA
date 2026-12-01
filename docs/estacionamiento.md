@@ -39,6 +39,7 @@ El dispositivo de estacionamiento no descarga la lista de vehículos: funciona s
 Se configura en `/adminGt`, dentro de cada tanda de estacionamiento (y al crearla); el organizador lo cambia en «Mis
 eventos». Es un solo valor por evento (`Event.parkingDoorPrice`). Se muestra dentro de la tanda en la compra, en el
 resumen, en «mis entradas» y destacado en el email. Vacío = no se muestra.
+Lo guardan tanto «Guardar lote» de la tanda como «Guardar datos del evento».
 
 ## Comprobante y email
 - El estacionamiento se envía en **un email aparte** del de las entradas (una compra mixta recibe dos; «Enviar mail»
