@@ -575,6 +575,39 @@ function renderPaymentFees(f) {
       </tr>`).join('')}</tbody>
     </table>` : '<p class="muted">Sin datos del medio de pago.</p>';
 
+  // Por cuenta de Mercado Pago: solo si el evento cobró con más de una
+  const accountName = (a) => a.kind === 'general' ? 'Token general'
+    : a.kind === 'deleted' ? 'Cuenta borrada' : esc(a.name);
+  const accountNote = (a) => a.kind === 'general' ? '<small class="muted">compras anteriores a las cuentas por evento</small>'
+    : a.kind === 'deleted' ? '' : `<small class="muted">token …${esc(a.tokenHint || '')}</small>`;
+  // Una columna por concepto de descuento: comisión, cuotas (si hubo) y cada impuesto que aparezca
+  const byAccount = f.byAccount || [];
+  const cutColumns = [['Comisión de Mercado Pago', (a) => a.gatewayFee]];
+  if (byAccount.some(a => a.financingFee > 0)) cutColumns.push(['Costo de cuotas', (a) => a.financingFee]);
+  const taxLabels = [];
+  for (const t of f.taxBreakdown) taxLabels.push(t.label);
+  for (const a of byAccount) for (const t of a.taxes || []) if (!taxLabels.includes(t.label)) taxLabels.push(t.label);
+  for (const label of taxLabels) {
+    cutColumns.push([label, (a) => ((a.taxes || []).find(t => t.label === label) || { amount: 0 }).amount]);
+  }
+  // data-label: en celular cada cuenta se ve como tarjeta con el nombre de cada dato
+  const cutCell = (label, amount, gross) => amount > 0
+    ? `<td class="fx-money" data-label="${esc(label)}"><span class="fx-minus">−${money(amount)}</span><small class="fx-cell-pct">${feePctText(feePctOf(amount, gross))}</small></td>`
+    : `<td class="fx-money muted" data-label="${esc(label)}">—</td>`;
+  const accounts = byAccount.length > 1 ? `<div class="card fx-accounts">
+      <h4 class="fx-sub">Por cuenta de cobro</h4>
+      <div class="table-wrap"><table class="fx-table">
+        <thead><tr><th scope="col">Cuenta</th><th scope="col">Pagos</th><th scope="col">Cobrado</th>${cutColumns.map(([label]) => `<th scope="col">${esc(label)}</th>`).join('')}<th scope="col">Neto</th></tr></thead>
+        <tbody>${byAccount.map(a => `<tr>
+          <th scope="row"><span class="fx-acc">${accountName(a)} ${a.active ? '<span class="tag onsale">Activa</span>' : a.kind === 'account' ? '<span class="tag soon">Desactivada</span>' : ''}</span>${accountNote(a)}</th>
+          <td data-label="Pagos">${a.payments}</td><td class="fx-money" data-label="Cobrado">${money(a.gross)}</td>
+          ${cutColumns.map(([label, amountOf]) => cutCell(label, amountOf(a), a.gross)).join('')}
+          <td class="fx-money fx-net-cell" data-label="Neto">${money(a.net)}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>
+      <p class="ss-note">Cada compra se consulta con la cuenta que la cobró, aunque hoy esté desactivada. El porcentaje puede variar entre cuentas (plazo de acreditación, inscripción en Ingresos Brutos).</p>
+    </div>` : '';
+
   const notInscribed = f.taxBreakdown.some(t => /no inscripto/i.test(t.label)) ? `<p class="fx-tip">
       <b>Retención de Ingresos Brutos como no inscripto.</b> Mercado Pago aplica la alícuota más alta. Si la cuenta
       se inscribe (o carga su inscripción en Mercado Pago), la retención suele bajar y se puede descontar en la declaración.</p>` : '';
@@ -594,6 +627,7 @@ function renderPaymentFees(f) {
       <div class="card"><h4 class="fx-sub">Liquidación</h4>${statement}</div>
       <div class="card"><h4 class="fx-sub">Por medio de pago</h4>${methods}</div>
     </div>
+    ${accounts}
     <p class="ss-note">Montos informados por Mercado Pago en cada pago. Las compras devueltas no se cuentan.${f.withoutNet ? ` ${f.withoutNet} pago(s) sin neto informado.` : ''}</p>
     ${sync}`);
 }

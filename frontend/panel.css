@@ -280,6 +280,28 @@ body.panel .fx-money { white-space:nowrap; }
 body.panel .fx-tip { padding:12px 14px; border-radius:12px; font-size:.9rem;
   background:color-mix(in srgb, #ff9f0a 12%, transparent); border:1px solid color-mix(in srgb, #ff9f0a 40%, transparent); }
 body.panel .fx > .ss-note { margin-top:12px; }
+/* Por cuenta de cobro */
+body.panel .fx-acc { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+body.panel .fx-acc .tag { margin:0; font-family:inherit; }
+body.panel .fx-table th small { display:block; margin-top:2px; }
+body.panel .fx-accounts .table-wrap { overflow-x:auto; }
+body.panel .fx-accounts thead th { vertical-align:bottom; white-space:normal; min-width:6.5rem; }
+body.panel .fx-accounts thead th:first-child { min-width:10rem; }
+body.panel .fx-accounts thead th:nth-child(2) { min-width:0; }
+body.panel .fx-cell-pct { display:block; margin-top:2px; font-size:.75rem; color:var(--muted); }
+body.panel .fx-net-cell { font-weight:700; color:var(--ok); }
+/* En celular: cada cuenta es una tarjeta con un dato por renglón (nombre a la izquierda, monto a la derecha) */
+@media (max-width:560px) {
+  body.panel .fx-accounts thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  body.panel .fx-accounts table, body.panel .fx-accounts tbody, body.panel .fx-accounts tr { display:block; }
+  body.panel .fx-accounts tr { padding:12px 0; border-bottom:1px solid var(--border); }
+  body.panel .fx-accounts tbody tr:last-child { border-bottom:0; }
+  body.panel .fx-accounts th[scope="row"] { display:block; padding:0 0 6px; border:0; }
+  body.panel .fx-accounts td { display:flex; justify-content:space-between; align-items:baseline; gap:12px;
+    padding:4px 0; border:0; text-align:right; white-space:normal; }
+  body.panel .fx-accounts td::before { content:attr(data-label); flex:1; text-align:left; color:var(--muted); font-size:.85rem; }
+  body.panel .fx-accounts .fx-cell-pct { display:inline; margin:0 0 0 6px; }
+}
 body.panel .fx-sync { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; }
 body.panel .fx-sync p { margin:0; flex:1 1 260px; }
 body.panel .fx-sync .muted { display:block; margin-top:2px; font-size:.85rem; }

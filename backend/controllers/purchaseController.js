@@ -1047,7 +1047,7 @@ const getEventPurchases = async (req, res) => sendBuyersPage(req, res, parseList
 const getEventPaymentFees = async (req, res) => {
   const event = req.managedEvent;
   try {
-    res.json({ success: true, ...(await eventFeeSummary(event.id)) });
+    res.json({ success: true, ...(await eventFeeSummary(event.id, { activeAccountId: event.paymentAccountId || null })) });
   } catch (error) {
     logBuyersError("leer las comisiones", event.id, error);
     res.status(500).json({ success: false, message: "Error al obtener el detalle de cobros" });

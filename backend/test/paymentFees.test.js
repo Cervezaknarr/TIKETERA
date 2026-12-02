@@ -66,7 +66,7 @@ const call = async (method, path, user, body) => {
 const webhook = () =>
   call("POST", `/api/purchases/webhook?type=payment&data.id=9001&acc=${account.id}`, null, {});
 
-const makePurchase = async ({ status = "pending", totalPrice = 10000, onEvent = event, courtesy = false } = {}) => {
+const makePurchase = async ({ status = "pending", totalPrice = 10000, onEvent = event, courtesy = false, accountId } = {}) => {
   seq += 1;
   return Purchase.create({
     eventId: onEvent.id,
@@ -80,7 +80,7 @@ const makePurchase = async ({ status = "pending", totalPrice = 10000, onEvent = 
     status,
     courtesy,
     paymentGatewayId: `compra-fee-${seq}`,
-    paymentAccountId: account.id,
+    paymentAccountId: accountId === undefined ? account.id : accountId,
   });
 };
 
@@ -339,6 +339,74 @@ test("una compra devuelta deja de sumar al resumen", async () => {
   const res = await call("GET", `/api/purchases/event/${event.id}/payment-fees`, admin);
   assert.equal(res.body.withDetail, 0);
   assert.equal(res.body.gross, 0);
+});
+
+test("resumen por cuenta: activa primero, desactivada, token general y cuenta borrada, sin exponer tokens", async () => {
+  const OLD_TOKEN = "APP_USR-cuenta-vieja-2222222222";
+  const old = await PaymentAccount.create({ name: "Cuenta vieja", accessToken: encrypt(OLD_TOKEN), tokenHint: "2222", eventId: event.id });
+  const gone = await PaymentAccount.create({ name: "Borrada", accessToken: encrypt("APP_USR-borrada-3333"), tokenHint: "3333", eventId: event.id });
+  await event.update({ paymentAccountId: account.id });
+  try {
+    const IIBB = "Ingresos Brutos (SIRTAC · no inscripto · Buenos Aires)";
+    const breakdown = {
+      grossAmount: 10000, gatewayFee: 799, financingFee: 0, taxes: 300, netAmount: 8901,
+      details: [
+        { label: "Comisión de Mercado Pago", name: "mercadopago_fee", amount: 799 },
+        { label: IIBB, name: "tax_withholding_sirtac_noinsc-buenos_aires", amount: 300 },
+      ],
+    };
+    const seedPaid = async (accountId, n) => {
+      for (let i = 0; i < n; i++) {
+        const p = await makePurchase({ status: "completed", accountId });
+        await PaymentFee.create({ ...breakdown, purchaseId: p.id, eventId: event.id, provider: "mercadopago" });
+      }
+    };
+    await seedPaid(old.id, 3);
+    await seedPaid(account.id, 1);
+    await seedPaid(null, 1);
+    await seedPaid(gone.id, 1);
+    await gone.destroy();
+
+    const res = await call("GET", `/api/purchases/event/${event.id}/payment-fees`, organizer);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.byAccount.map((a) => [a.kind, a.name, a.tokenHint, a.active, a.payments, a.gross, a.net]), [
+      ["account", "Cuenta", "1111", true, 1, 10000, 8901],
+      ["account", "Cuenta vieja", "2222", false, 3, 30000, 26703],
+      ["general", null, null, false, 1, 10000, 8901],
+      ["deleted", null, null, false, 1, 10000, 8901],
+    ]);
+    // Descuentos separados por concepto en cada cuenta
+    const oldRow = res.body.byAccount[1];
+    assert.equal(oldRow.gatewayFee, 2397);
+    assert.equal(oldRow.financingFee, 0);
+    assert.deepEqual(oldRow.taxes, [{ label: IIBB, amount: 900 }]);
+    const body = JSON.stringify(res.body);
+    assert.ok(!body.includes(OLD_TOKEN) && !body.includes(TOKEN) && !body.includes("accessToken"), "nunca sale un token");
+  } finally {
+    await event.update({ paymentAccountId: null });
+    await old.destroy();
+  }
+});
+
+test("traer detalle: cada compra se consulta con el token de la cuenta que la cobró, aunque esté desactivada", async () => {
+  const OLD_TOKEN = "APP_USR-cuenta-desactivada-4444";
+  const old = await PaymentAccount.create({ name: "Vieja", accessToken: encrypt(OLD_TOKEN), tokenHint: "4444", eventId: event.id });
+  await event.update({ paymentAccountId: account.id }); // la activa es otra
+  try {
+    const p = await makePurchase({ status: "completed", accountId: old.id });
+    const seen = [];
+    mpHandler = (url, options) => {
+      seen.push(options.headers.Authorization);
+      return { body: { results: [mpPayment(new URL(url).searchParams.get("external_reference"))] } };
+    };
+    const res = await call("POST", `/api/purchases/event/${event.id}/payment-fees/sync`, admin, {});
+    assert.equal(res.body.updated, 1);
+    assert.deepEqual(seen, [`Bearer ${OLD_TOKEN}`]);
+    assert.equal(await PaymentFee.count({ where: { purchaseId: p.id } }), 1);
+  } finally {
+    await event.update({ paymentAccountId: null });
+    await old.destroy();
+  }
 });
 
 test("traer detalle: busca en Mercado Pago las compras pagas que no lo tienen", async () => {

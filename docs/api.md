@@ -166,9 +166,13 @@ evento, `no-store`).
 
 | Ruta | Respuesta |
 |---|---|
-| `GET /api/purchases/event/:eventId/payment-fees` | `{ paidPurchases, withDetail, missing, gross, gatewayFee, financingFee, taxes, net, withoutNet, taxBreakdown: [{ label, amount }], byMethod: [{ type, payments, gross, deducted }], deductedPercent }` |
+| `GET /api/purchases/event/:eventId/payment-fees` | `{ paidPurchases, withDetail, missing, gross, gatewayFee, financingFee, taxes, net, withoutNet, taxBreakdown: [{ label, amount }], byMethod: [{ type, payments, gross, deducted }], byAccount: [{ accountId, kind, name, tokenHint, active, payments, gross, deducted, gatewayFee, financingFee, taxes: [{ label, amount }], net, withoutNet }], deductedPercent }` |
 | `POST /api/purchases/event/:eventId/payment-fees/sync` | Cuerpo opcional `{ skip }`. `{ updated, notFound, failed, remaining }`: busca en la pasarela (de a 25) las compras pagas sin detalle, salteando las primeras `skip` (las ya consultadas sin resultado) |
 
+- `byAccount`: por la cuenta de Mercado Pago que cobró cada compra (`Purchase.paymentAccountId`), la activa primero.
+  `kind`: `account` (cargada en la web; `active` si es la activa del evento), `general` (sin cuenta: token de las
+  variables de entorno) o `deleted` (la cuenta ya no existe). Nunca incluye el token, solo `tokenHint`. El panel muestra
+  el cuadro si hay más de una. El `sync` también consulta cada compra con su propia cuenta, aunque esté desactivada.
 - `byMethod.type`: `account_money`, `credit_card`, `debit_card`, `prepaid_card`, `ticket`, `bank_transfer`, `atm`,
   `digital_currency`, `digital_wallet` u `other`.
 - Para ver qué informa Mercado Pago de un pago puntual: `node scripts/mpPaymentPeek.js <número de operación>` con

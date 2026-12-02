@@ -4,6 +4,7 @@
 const { Op } = require("sequelize");
 const PaymentFee = require("../models/PaymentFee");
 const Purchase = require("../models/Purchase");
+const PaymentAccount = require("../models/PaymentAccount");
 const { getProvider } = require("./payments");
 const { mercadoPagoBreakdown, taxLabel, cents } = require("./feeBreakdown");
 
@@ -49,20 +50,41 @@ const paidWhere = (eventId) => ({
 });
 
 /**
- * Totales de lo cobrado por la pasarela en un evento (solo compras pagas)
+ * Totales de lo cobrado por la pasarela en un evento (solo compras pagas).
+ * `activeAccountId`: la cuenta activa del evento, para marcarla en el desglose por cuenta
  */
-const eventFeeSummary = async (eventId) => {
+const eventFeeSummary = async (eventId, { activeAccountId = null } = {}) => {
   const paid = await Purchase.count({ where: paidWhere(eventId) });
   const fees = await PaymentFee.findAll({
     where: { eventId },
-    include: [{ model: Purchase, attributes: [], where: { status: "completed" } }],
+    include: [{ model: Purchase, attributes: ["paymentAccountId"], where: { status: "completed" } }],
     attributes: ["grossAmount", "gatewayFee", "financingFee", "taxes", "netAmount", "details", "paymentMethod"],
   });
 
   let gross = 0, gatewayFee = 0, financingFee = 0, taxes = 0, net = 0, withoutNet = 0;
   const byLabel = new Map();
   const byMethod = new Map();
+  // Por cuenta de Mercado Pago con la que se cobró (null = token general, compras anteriores
+  // a las cuentas por evento)
+  const byAccount = new Map();
   for (const f of fees) {
+    const accountId = (f.Purchase && f.Purchase.paymentAccountId) || null;
+    const a = byAccount.get(accountId) || {
+      accountId, payments: 0, gross: 0, deducted: 0, net: 0, withoutNet: 0, gatewayFee: 0, financingFee: 0, taxes: new Map(),
+    };
+    a.payments += 1;
+    a.gross += cents(f.grossAmount);
+    a.deducted += cents(f.gatewayFee) + cents(f.financingFee) + cents(f.taxes);
+    a.gatewayFee += cents(f.gatewayFee);
+    a.financingFee += cents(f.financingFee);
+    // Cada impuesto por su nombre (p. ej. «Ingresos Brutos (SIRTAC · no inscripto · Buenos Aires)»)
+    for (const d of Array.isArray(f.details) ? f.details : []) {
+      if (d.name === "mercadopago_fee" || d.name === "financing_fee") continue;
+      a.taxes.set(d.label, (a.taxes.get(d.label) || 0) + cents(d.amount));
+    }
+    if (f.netAmount === null) a.withoutNet += 1;
+    else a.net += cents(f.netAmount);
+    byAccount.set(accountId, a);
     const type = methodType(f.paymentMethod);
     const m = byMethod.get(type) || { type, payments: 0, gross: 0, deducted: 0 };
     m.payments += 1;
@@ -81,6 +103,12 @@ const eventFeeSummary = async (eventId) => {
     }
   }
   const pesos = (c) => c / 100;
+  // Nombre y últimos caracteres del token de cada cuenta (nunca el token)
+  const ids = [...byAccount.keys()].filter(Boolean);
+  const accounts = new Map(
+    (ids.length ? await PaymentAccount.findAll({ where: { id: ids }, attributes: ["id", "name", "tokenHint"] }) : [])
+      .map((acc) => [acc.id, acc])
+  );
   return {
     paidPurchases: paid,
     withDetail: fees.length,
@@ -96,6 +124,29 @@ const eventFeeSummary = async (eventId) => {
     byMethod: [...byMethod.values()]
       .map((m) => ({ type: m.type, payments: m.payments, gross: pesos(m.gross), deducted: pesos(m.deducted) }))
       .sort((a, b) => b.gross - a.gross),
+    // Por cuenta de cobro. kind: "account" (cargada en la web), "general" (token de las variables
+    // de entorno) o "deleted" (la compra apunta a una cuenta que ya no existe)
+    byAccount: [...byAccount.values()]
+      .map((a) => {
+        const acc = a.accountId ? accounts.get(a.accountId) : null;
+        return {
+          accountId: a.accountId,
+          kind: !a.accountId ? "general" : acc ? "account" : "deleted",
+          name: acc ? acc.name : null,
+          tokenHint: acc ? acc.tokenHint : null,
+          active: !!a.accountId && a.accountId === activeAccountId,
+          payments: a.payments,
+          gross: pesos(a.gross),
+          deducted: pesos(a.deducted),
+          // El descuento por concepto: comisión, cuotas y cada impuesto
+          gatewayFee: pesos(a.gatewayFee),
+          financingFee: pesos(a.financingFee),
+          taxes: [...a.taxes].map(([label, c]) => ({ label, amount: pesos(c) })).sort((x, y) => y.amount - x.amount),
+          net: pesos(a.net),
+          withoutNet: a.withoutNet,
+        };
+      })
+      .sort((a, b) => b.active - a.active || b.gross - a.gross),
     // Porcentaje que se llevaron comisión, cuotas e impuestos sobre lo cobrado
     deductedPercent: gross ? Math.round(((gatewayFee + financingFee + taxes) / gross) * 10000) / 100 : null,
   };
